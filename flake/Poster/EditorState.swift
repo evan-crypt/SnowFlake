@@ -4,7 +4,9 @@ import Observation
 @Observable
 final class EditorState {
     var project: WallpaperProject
-    var selectedLayerID: UUID?
+    var selectedLayerID: UUID? {
+        didSet { if selectedLayerID != oldValue, selectedLayerID != nil { Haptics.pick() } }
+    }
 
     @ObservationIgnored private var undoStack: [WallpaperProject] = []
     @ObservationIgnored private var redoStack: [WallpaperProject] = []
@@ -48,6 +50,7 @@ final class EditorState {
         checkpoint()
         project.layers.append(layer)
         selectedLayerID = layer.id
+        Haptics.thud()
     }
 
     func deleteSelected() {
@@ -55,6 +58,7 @@ final class EditorState {
         checkpoint()
         project.layers.removeAll { $0.id == id }
         selectedLayerID = project.layers.last?.id
+        Haptics.warn()
     }
 
     func duplicateSelected() {
@@ -66,6 +70,7 @@ final class EditorState {
         copy.position.y = min(layer.position.y + 0.04, 0.95)
         project.layers.append(copy)
         selectedLayerID = copy.id
+        Haptics.tap()
     }
 
     func moveSelected(by offset: Int) {
@@ -82,12 +87,14 @@ final class EditorState {
         rev.move(fromOffsets: source, toOffset: destination)
         checkpoint()
         project.layers = rev.reversed()
+        Haptics.soft()
     }
 
     func update(_ id: UUID, _ transform: (inout Layer) -> Void) {
         guard let idx = project.layers.firstIndex(where: { $0.id == id }) else { return }
         checkpoint()
         transform(&project.layers[idx])
+        Haptics.tap()
     }
 
     func toFront() {
@@ -95,6 +102,7 @@ final class EditorState {
         checkpoint()
         let l = project.layers.remove(at: idx)
         project.layers.append(l)
+        Haptics.tap()
     }
 
     func toBack() {
@@ -102,6 +110,7 @@ final class EditorState {
         checkpoint()
         let l = project.layers.remove(at: idx)
         project.layers.insert(l, at: 0)
+        Haptics.tap()
     }
 
     func updateSelected(_ transform: (inout Layer) -> Void) {

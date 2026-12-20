@@ -224,6 +224,7 @@ enum LayerContent: Codable, Hashable {
     case photo(imageID: UUID, cornerRadius: Double)
     case sticker(symbol: String, color: RGBAColor)
     case shape(ShapeSpec)
+    case media(MediaSpec)
 }
 
 enum BlendMode: String, Codable, CaseIterable, Hashable {
@@ -385,6 +386,7 @@ struct Layer: Identifiable, Codable, Hashable {
         case .photo: return "photo"
         case .sticker: return "star"
         case let .shape(s): return s.kind.symbol
+        case .media: return "play.rectangle"
         }
     }
 
@@ -758,6 +760,19 @@ struct WallpaperProject: Identifiable, Codable, Hashable {
         bgAdjust = try c.decodeIfPresent(Adjust.self, forKey: .bgAdjust) ?? Adjust()
         vignette = try c.decodeIfPresent(Double.self, forKey: .vignette) ?? 0
         grain = try c.decodeIfPresent(Double.self, forKey: .grain) ?? 0
+    }
+
+    var imageIDs: Set<UUID> {
+        var ids: Set<UUID> = []
+        for layer in layers {
+            switch layer.content {
+            case let .photo(id, _): ids.insert(id)
+            case let .media(m): ids.formUnion(m.frames)
+            default: break
+            }
+        }
+        if case let .photo(id) = background { ids.insert(id) }
+        return ids
     }
 
     static func starter() -> WallpaperProject {

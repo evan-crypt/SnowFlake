@@ -26,6 +26,7 @@ struct EditorView: View {
     @State private var dragStart: CGPoint?
     @State private var scaleStart: Double?
     @State private var rotationStart: Double?
+    @State private var rotationSnap = false
 
     enum Panel: String, CaseIterable, Identifiable {
         case layers = "Layers"
@@ -100,7 +101,9 @@ struct EditorView: View {
 
             ToolButton(systemName: "arrow.uturn.backward", isDisabled: !editor.canUndo) { editor.undo() }
             ToolButton(systemName: "arrow.uturn.forward", isDisabled: !editor.canRedo) { editor.redo() }
-            ToolButton(systemName: "clock", isOn: showClock) { showClock.toggle() }
+            ToolButton(systemName: stateView == 1 ? "square.grid.2x2" : "clock", isOn: showClock) {
+                withAnimation(.easeInOut(duration: 0.2)) { showClock.toggle() }
+            }
             ToolButton(systemName: playAnims ? "pause.fill" : "play.fill", isOn: playAnims) { playAnims.toggle() }
 
             Menu {
@@ -135,35 +138,72 @@ struct EditorView: View {
 
     private var canvasArea: some View {
         GeometryReader { geo in
-            let canvasSize = fittedSize(in: geo.size)
-            ZStack {
-                WallpaperCanvas(project: editor.project, size: canvasSize,
-                                stateProgress: Double(stateView), playAnims: playAnims,
-                                showClock: showClock && stateView == 0) { id, s in
-                    let unit = CGSize(width: s.width / canvasSize.width, height: s.height / canvasSize.height)
-                    if sizes[id] != unit { sizes[id] = unit }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .strokeBorder(Theme.stroke, lineWidth: 1))
-                .shadow(color: .black.opacity(0.5), radius: 24, y: 12)
+            if stateView == 2 {
+                bothView(geo.size)
+            } else {
+                editCanvas(fittedSize(in: geo.size))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .padding(.horizontal, stateView == 2 ? 12 : 24)
+        .padding(.vertical, 8)
+    }
 
-                guides(canvasSize)
+    private func screen(_ size: CGSize, home: Bool, interactive: Bool) -> some View {
+        ZStack {
+            WallpaperCanvas(project: editor.project, size: size,
+                            stateProgress: home ? 1 : 0, playAnims: playAnims,
+                            showClock: showClock && !home,
+                            onSize: interactive ? { id, s in
+                                let unit = CGSize(width: s.width / size.width, height: s.height / size.height)
+                                if sizes[id] != unit { sizes[id] = unit }
+                            } : nil)
+            if home && showClock {
+                HomeOverlay(size: size).transition(.opacity)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipShape(RoundedRectangle(cornerRadius: size.width * 0.09, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: size.width * 0.09, style: .continuous)
+            .strokeBorder(Theme.stroke, lineWidth: 1))
+        .shadow(color: .black.opacity(0.5), radius: 24, y: 12)
+    }
 
-                if let sel = editor.selectedLayer, !sel.isHidden, !playAnims {
-                    selectionBox(for: sel, canvasSize: canvasSize)
+    private func editCanvas(_ canvasSize: CGSize) -> some View {
+        ZStack {
+            screen(canvasSize, home: stateView == 1, interactive: true)
+
+            guides(canvasSize)
+
+            if let sel = editor.selectedLayer, isShown(sel), !playAnims {
+                selectionBox(for: sel, canvasSize: canvasSize)
+            }
+        }
+        .frame(width: canvasSize.width, height: canvasSize.height)
+        .contentShape(Rectangle())
+        .highPriorityGesture(moveGesture(canvasSize: canvasSize))
+        .simultaneousGesture(magnifyGesture())
+        .simultaneousGesture(rotateGesture())
+        .onTapGesture { location in tapSelect(at: location, canvasSize: canvasSize) }
+    }
+
+    private func bothView(_ avail: CGSize) -> some View {
+        let half = CGSize(width: (avail.width - 14) / 2, height: avail.height - 22)
+        let size = fittedSize(in: half)
+        return HStack(spacing: 14) {
+            ForEach([0, 1], id: \.self) { mode in
+                VStack(spacing: 6) {
+                    screen(size, home: mode == 1, interactive: false)
+                        .onTapGesture {
+                            withAnimation(.spring(response: 0.4, dampingFraction: 0.82)) { stateView = mode }
+                        }
+                    Text(mode == 0 ? "Lock Screen" : "Home Screen")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.textSecondary)
                 }
             }
-            .frame(width: canvasSize.width, height: canvasSize.height)
-            .contentShape(Rectangle())
-            .highPriorityGesture(moveGesture(canvasSize: canvasSize))
-            .simultaneousGesture(magnifyGesture())
-            .simultaneousGesture(rotateGesture())
-            .onTapGesture { location in tapSelect(at: location, canvasSize: canvasSize) }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func fittedSize(in available: CGSize) -> CGSize {
@@ -192,15 +232,26 @@ struct EditorView: View {
 
     private func unitSize(_ layer: Layer) -> CGSize {
         let s = sizes[layer.id] ?? CGSize(width: 0.3, height: 0.15)
-        return CGSize(width: s.width * layer.scale, height: s.height * layer.scale)
+        let m = stateView == 1 ? layer.states.homeScale : 1
+        return CGSize(width: s.width * layer.scale * m, height: s.height * layer.scale * m)
+    }
+
+    private func shownPosition(_ layer: Layer) -> CGPoint {
+        let p = layer.states.positions(base: layer.position)
+        return stateView == 1 ? p.home : p.lock
+    }
+
+    private func isShown(_ layer: Layer) -> Bool {
+        guard !layer.isHidden else { return false }
+        return stateView == 1 ? layer.states.onHome : layer.states.onLock
     }
 
     private func selectionBox(for layer: Layer, canvasSize: CGSize) -> some View {
         let u = unitSize(layer)
         let w = max(28, u.width * canvasSize.width + 12)
         let h = max(28, u.height * canvasSize.height + 12)
-        let center = CGPoint(x: layer.position.x * canvasSize.width,
-                             y: layer.position.y * canvasSize.height)
+        let pos = shownPosition(layer)
+        let center = CGPoint(x: pos.x * canvasSize.width, y: pos.y * canvasSize.height)
         let tint = layer.locked ? Theme.textSecondary : Theme.accent2
         return ZStack {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -226,10 +277,11 @@ struct EditorView: View {
         let fg = editor.project.layers.filter { $0.depth == .foreground }
         let rest = editor.project.layers.filter { $0.depth != .foreground }
         let aspect = canvasSize.width / canvasSize.height
-        for layer in (rest + fg).reversed() where !layer.isHidden && (includeLocked || !layer.locked) {
+        for layer in (rest + fg).reversed() where isShown(layer) && (includeLocked || !layer.locked) {
             let u = unitSize(layer)
-            let dx = Double(p.x - layer.position.x)
-            let dy = Double(p.y - layer.position.y) / Double(aspect)
+            let pos = shownPosition(layer)
+            let dx = Double(p.x - pos.x)
+            let dy = Double(p.y - pos.y) / Double(aspect)
             let c = cos(-layer.rotation), s = sin(-layer.rotation)
             let rx = dx * c - dy * s
             let ry = (dx * s + dy * c) * Double(aspect)
@@ -267,7 +319,7 @@ struct EditorView: View {
                 if snapX { x = 0.5 }
                 if snapY { y = 0.5 }
                 if snapX != guideX || snapY != guideY {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    if snapX || snapY { Haptics.soft() }
                 }
                 guideX = snapX
                 guideY = snapY
@@ -306,27 +358,27 @@ struct EditorView: View {
                 var r = start + value.rotation.radians
                 let quarter = Double.pi / 2
                 let nearest = (r / quarter).rounded() * quarter
-                if abs(r - nearest) < 0.06 { r = nearest }
+                let snapped = abs(r - nearest) < 0.06
+                if snapped { r = nearest }
+                if snapped != rotationSnap {
+                    rotationSnap = snapped
+                    if snapped { Haptics.soft() }
+                }
                 editor.updateSelected { $0.rotation = r }
             }
-            .onEnded { _ in rotationStart = nil }
+            .onEnded { _ in rotationStart = nil; rotationSnap = false }
     }
 
-    private var hasStateLayers: Bool {
-        editor.project.layers.contains { !$0.states.isDefault }
-    }
-
-    @ViewBuilder
     private var stateToggle: some View {
-        if hasStateLayers {
-            Picker("", selection: $stateView.animation(.spring(response: 0.4, dampingFraction: 0.82))) {
-                Text("Lock Screen").tag(0)
-                Text("Home Screen").tag(1)
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 14)
-            .padding(.bottom, 6)
+        Picker("", selection: $stateView.animation(.spring(response: 0.4, dampingFraction: 0.82))) {
+            Text("Lock Screen").tag(0)
+            Text("Home Screen").tag(1)
+            Text("Both").tag(2)
         }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 6)
+        .onChange(of: stateView) { _, _ in Haptics.pick() }
     }
 
     private var panelBar: some View {
@@ -334,6 +386,7 @@ struct EditorView: View {
             ForEach(Panel.allCases) { p in
                 let selected = panel == p
                 Button {
+                    Haptics.pick()
                     if p == .add { showAddSheet = true }
                     else { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { panel = p } }
                 } label: {
@@ -390,6 +443,7 @@ struct EditorView: View {
                     .appendingPathExtension("png")
                 try? data.write(to: url)
                 exportState = .idle
+                Haptics.ok()
                 shareURL = IdentifiableURL(url: url)
             } else {
                 exportState = .failed("render")
@@ -408,8 +462,10 @@ struct EditorView: View {
                 library.upsert(editor.project)
                 if target == .home {
                     let n = PosterFuncs.shared.importwall(.success(url))
+                    n > 0 ? Haptics.ok() : Haptics.fail()
                     toast = n > 0 ? "Added to Home" : "Couldn't add it. See logs."
                 } else {
+                    Haptics.ok()
                     shareURL = IdentifiableURL(url: url)
                 }
                 exportState = .saved
@@ -417,6 +473,7 @@ struct EditorView: View {
                 exportState = .idle
             } catch {
                 exportState = .failed(error.localizedDescription)
+                Haptics.fail()
                 toast = error.localizedDescription
                 try? await Task.sleep(for: .seconds(2))
                 exportState = .idle

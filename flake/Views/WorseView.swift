@@ -26,11 +26,13 @@ struct WorseView: View {
 
             Section {
                 Button {
+                    Haptics.tap()
                     importing = true
                 } label: {
                     Label("Import Wallpapers", systemImage: "square.and.arrow.down")
                 }
                 Button {
+                    Haptics.thud()
                     apply()
                 } label: {
                     Label("Apply to PosterBoard", systemImage: "checkmark.seal")
@@ -89,7 +91,7 @@ struct WorseView: View {
                       allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls): runImport(urls)
-            case .failure(let error): toast = error.localizedDescription
+            case .failure(let error): Haptics.fail(); toast = error.localizedDescription
             }
         }
         .overlay {
@@ -120,6 +122,7 @@ struct WorseView: View {
             titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
                 if let item = pendingDelete {
+                    Haptics.warn()
                     Task { await Thumbs.shared.forget(item.url) }
                     withAnimation { qf.deleteimported(item) }
                 }
@@ -128,6 +131,7 @@ struct WorseView: View {
         }
         .confirmationDialog("Remove all imported wallpapers?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Remove All", role: .destructive) {
+                Haptics.warn()
                 withAnimation { for item in qf.imports { qf.deleteimported(item) } }
             }
         } message: {
@@ -162,6 +166,7 @@ struct WorseView: View {
             let total = results.reduce(0) { $0 + $1.1 }
             let failed = results.filter { $0.1 == 0 }.map { $0.0.deletingPathExtension().lastPathComponent }
             busy = false
+            failed.isEmpty ? Haptics.ok() : (total == 0 ? Haptics.fail() : Haptics.warn())
             if failed.isEmpty {
                 toast = total == 1 ? "Imported 1 wallpaper" : "Imported \(total) wallpapers"
             } else if total == 0 {
@@ -173,7 +178,9 @@ struct WorseView: View {
     }
 
     private func apply() {
-        applyactive = qf.checkimports() ? .success : .error
+        let ok = qf.checkimports()
+        ok ? Haptics.ok() : Haptics.fail()
+        applyactive = ok ? .success : .error
     }
 
     private func openPosterBoard() {

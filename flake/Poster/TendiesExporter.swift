@@ -76,11 +76,7 @@ enum TendiesExporter {
         let imgDir = dir.appendingPathComponent("img", isDirectory: true)
         try fm.createDirectory(at: imgDir, withIntermediateDirectories: true)
 
-        var ids: Set<UUID> = []
-        for layer in project.layers {
-            if case let .photo(id, _) = layer.content { ids.insert(id) }
-        }
-        if case let .photo(id) = project.background { ids.insert(id) }
+        let ids = project.imageIDs
         for id in ids {
             if let data = ImageStore.shared.rawData(id) {
                 try? data.write(to: imgDir.appendingPathComponent(id.uuidString).appendingPathExtension("png"))
@@ -163,9 +159,12 @@ enum TendiesExporter {
     @MainActor
     private static func makeLayerItem(_ layer: Layer, index: Int, view: String, assets: URL,
                                       reveal: RevealConfig, properties: inout [WallpaperProperty]) throws -> CAMLItem? {
-        guard let (img, ptSize) = renderLayer(layer), let png = img.pngData() else { return nil }
-        let file = "layer_\(index).png"
-        try png.write(to: assets.appendingPathComponent(file))
+        let solid = isSolid(layer)
+        guard let (img, ptSize, rs) = renderLayer(layer, opaque: solid),
+              let data = encode(img, solid) else { return nil }
+        let ext = solid ? "jpg" : "png"
+        let file = "layer_\(index).\(ext)"
+        try data.write(to: assets.appendingPathComponent(file))
         let w = ptSize.width * layer.scale
         let h = ptSize.height * layer.scale
         let name = "\(layer.name) \(index)"
@@ -179,9 +178,24 @@ enum TendiesExporter {
         let homeO = s.onHome ? layer.opacity : 0
 
         var anims: [CAMLAnim] = []
+        if case let .media(m) = layer.content, m.frames.count > 1 {
+            var files: [String] = []
+            for i in m.frames.indices {
+                if i == 0 { files.append(file); continue }
+                guard let (fi, _, _) = renderLayer(layer, frame: i, scale: rs, opaque: solid),
+                      let d = encode(fi, solid) else { continue }
+                let f = "layer_\(index)_f\(i).\(ext)"
+                try d.write(to: assets.appendingPathComponent(f))
+                files.append(f)
+            }
+            if files.count > 1 {
+                let dur = Double(files.count) / m.rate
+                anims.append(.frames(files, duration: dur, autoreverses: m.bounce))
+            }
+        }
         if layer.spin.enabled {
             let end = (layer.spin.clockwise ? 1.0 : -1.0) * layer.spin.turns * 2 * .pi
-            anims.append(CAMLAnim(keyPath: "transform.rotation.z", values: [layer.rotation, layer.rotation + end],
+            anims.append(CAMLAnim(keyPath: "transform.rotation.z", values: [-layer.rotation, -(layer.rotation + end)],
                                   duration: layer.spin.duration, repeatForever: true))
         }
         let applyReveal = reveal.anim != .none && (reveal.target == .all || view == "Floating")
@@ -191,7 +205,7 @@ enum TendiesExporter {
             let sorted = ca.keyframes.sorted { $0.time < $1.time }
             anims.append(CAMLAnim(
                 keyPath: ca.keyPath.rawValue,
-                values: sorted.map { $0.value },
+                values: sorted.map { camlValue(ca.keyPath, $0.value) },
                 keyTimes: sorted.map { max(0, min(1, $0.time)) },
                 duration: max(0.1, ca.duration),
                 timeOffset: ca.timeOffset,
@@ -219,7 +233,15 @@ enum TendiesExporter {
         return CAMLItem(id: "l\(index)\(abs(layer.id.hashValue % 100000))",
                         name: name, assetFile: file, boundsW: w, boundsH: h,
                         centerX: lockX, centerY: lockY,
-                        rotationZ: layer.rotation, opacity: lockO, blend: layer.blend, anims: anims)
+                        rotationZ: -layer.rotation, opacity: lockO, blend: layer.blend, anims: anims)
+    }
+
+    static func camlValue(_ kp: AnimKeyPath, _ v: Double) -> Double {
+        switch kp {
+        case .positionY: return docH - v
+        case .rotationZ: return -v
+        default: return v
+        }
     }
 
     private static func revealAnim(_ r: RevealConfig, centerY: Double) -> CAMLAnim? {
@@ -236,7 +258,7 @@ enum TendiesExporter {
         case .zoomIn:
             return CAMLAnim(keyPath: "transform.scale", values: [0.6, 1], duration: r.duration, repeatForever: false)
         case .spinIn:
-            return CAMLAnim(keyPath: "transform.rotation.z", values: [-2 * .pi, 0], duration: r.duration, repeatForever: false)
+            return CAMLAnim(keyPath: "transform.rotation.z", values: [2 * .pi, 0], duration: r.duration, repeatForever: false)
         }
     }
 
@@ -306,14 +328,50 @@ enum TendiesExporter {
     }
 
     @MainActor
-    private static func renderLayer(_ layer: Layer) -> (UIImage, CGSize)? {
+    private static func encode(_ img: UIImage, _ solid: Bool) -> Data? {
+        solid ? img.jpegData(compressionQuality: 0.85) : img.pngData()
+    }
+
+    @MainActor
+    private static func isSolid(_ layer: Layer) -> Bool {
+        guard case let .media(m) = layer.content, m.cornerRadius == 0, !layer.shadow.enabled,
+              layer.adjust.blur == 0, let id = m.frames.first,
+              let info = ImageStore.shared.load(id)?.cgImage?.alphaInfo else { return false }
+        switch info {
+        case .none, .noneSkipFirst, .noneSkipLast: return true
+        default: return false
+        }
+    }
+
+    @MainActor
+    private static func renderLayer(_ layer: Layer, frame: Int? = nil, scale: CGFloat? = nil,
+                                    opaque: Bool = false) -> (UIImage, CGSize, CGFloat)? {
         let k = docW / 1000.0
-        let body = LayerBody(layer: layer, k: k)
+        let body = LayerBody(layer: layer, k: k, frame: frame ?? 0)
         let renderer = ImageRenderer(content: body.padding(body.bleed))
-        renderer.scale = assetScale
-        renderer.isOpaque = false
+        let rs = scale ?? renderScale(layer, k: k)
+        renderer.scale = rs
+        renderer.isOpaque = opaque
         guard let img = renderer.uiImage, img.size.width >= 1, img.size.height >= 1 else { return nil }
-        return (img, img.size)
+        return (img, img.size, rs)
+    }
+
+    @MainActor
+    private static func renderScale(_ layer: Layer, k: CGFloat) -> CGFloat {
+        let want = assetScale * min(max(CGFloat(layer.scale), 1), 3)
+        switch layer.content {
+        case let .media(m):
+            guard let id = m.frames.first, let img = ImageStore.shared.load(id) else { return assetScale }
+            let px = img.size.width * img.scale
+            let pt = MediaSpec.size(img, k: k).width
+            return min(want, max(1, px / max(1, pt)))
+        case let .photo(id, _):
+            guard let img = ImageStore.shared.load(id) else { return assetScale }
+            let px = img.size.width * img.scale
+            return min(want, max(assetScale, px / max(1, 600 * k)))
+        default:
+            return want
+        }
     }
 
     private static func zip(root: URL, outName: String) throws -> URL {

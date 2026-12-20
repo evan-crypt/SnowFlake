@@ -123,10 +123,12 @@ struct WallpaperView: View{
     private func download(_ wall: wallpapers) {
         guard !downloading.contains(wall.url) else { return }
         downloading.insert(wall.url)
+        Haptics.tap()
         Task{
             print("[DW] downloading \(wall.name)")
             let ok = await waf.DownloadWallpaper(wall.url, wall.name)
             downloading.remove(wall.url)
+            ok ? Haptics.ok() : Haptics.fail()
             toast = ok ? "Added \(wall.name) to Home" : "Download failed. Check your connection."
         }
     }

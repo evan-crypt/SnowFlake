@@ -32,6 +32,7 @@ struct RootView: View {
         }
         .id(palette)
         .tint(Theme.accent)
+        .onChange(of: tab) { _, _ in Haptics.pick() }
         .preferredColorScheme(.dark)
         .onOpenURL { url in
             guard url.isFileURL else { return }
@@ -68,6 +69,7 @@ struct RootView: View {
         Task {
             let n = await PosterFuncs.shared.importAsync([url]).first?.1 ?? 0
             busy = false
+            n > 0 ? Haptics.ok() : Haptics.fail()
             toast = n > 0 ? "Imported \(url.deletingPathExtension().lastPathComponent)"
                           : "No wallpaper found in that file. See logs."
         }
@@ -78,7 +80,9 @@ struct RootView: View {
         if let project = TendiesImporter.project(from: url) {
             library.upsert(project)
             openInMaker = project
+            Haptics.ok()
         } else {
+            Haptics.fail()
             toast = "Couldn't read that file in Maker"
         }
     }

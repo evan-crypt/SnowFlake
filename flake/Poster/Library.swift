@@ -41,11 +41,9 @@ final class Library {
     }
 
     func delete(_ project: WallpaperProject) {
-        for layer in project.layers {
-            if case let .photo(imageID, _) = layer.content { ImageStore.shared.delete(imageID) }
-        }
-        if case let .photo(imageID) = project.background { ImageStore.shared.delete(imageID) }
         projects.removeAll { $0.id == project.id }
+        let kept = projects.reduce(into: Set<UUID>()) { $0.formUnion($1.imageIDs) }
+        for id in project.imageIDs where !kept.contains(id) { ImageStore.shared.delete(id) }
         save()
     }
 

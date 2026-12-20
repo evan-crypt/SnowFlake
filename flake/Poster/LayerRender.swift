@@ -63,6 +63,8 @@ struct HeartShape: Shape {
 struct LayerBody: View {
     let layer: Layer
     let k: CGFloat
+    var time: Double = 0
+    var frame: Int? = nil
 
     var body: some View {
         styled(content)
@@ -115,6 +117,20 @@ struct LayerBody: View {
                 .foregroundStyle(color.color)
         case let .shape(spec):
             ShapeBody(spec: spec, k: k)
+        case let .media(m):
+            let i = min(max(frame ?? m.index(at: time), 0), max(0, m.frames.count - 1))
+            let img = m.frames.isEmpty ? nil : ImageStore.shared.load(m.frames[i])
+            let first = i == 0 ? img : m.frames.first.flatMap { ImageStore.shared.load($0) }
+            let sz = MediaSpec.size(first ?? img, k: k)
+            Group {
+                if let img {
+                    Image(uiImage: img).resizable().scaledToFill()
+                } else {
+                    Color.black.opacity(0.4)
+                }
+            }
+            .frame(width: sz.width, height: sz.height)
+            .clipShape(RoundedRectangle(cornerRadius: m.cornerRadius * k, style: .continuous))
         }
     }
 }

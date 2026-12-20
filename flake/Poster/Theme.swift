@@ -148,7 +148,10 @@ struct ToolButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            Haptics.tap()
+            action()
+        } label: {
             VStack(spacing: 4) {
                 Image(systemName: systemName).font(.system(size: 17, weight: .semibold))
                 if let label { Text(label).font(.system(size: 10, weight: .medium)) }

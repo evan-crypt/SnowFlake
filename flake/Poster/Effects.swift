@@ -65,7 +65,7 @@ enum Effects {
         case let .text(s): return s.gradient?.stops.first?.color ?? s.color
         case let .sticker(_, c): return c
         case let .shape(s): return s.gradient?.stops.first?.color ?? s.color
-        case .photo: return .white
+        case .photo, .media: return .white
         }
     }
 

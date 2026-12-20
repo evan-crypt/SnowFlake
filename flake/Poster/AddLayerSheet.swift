@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import PhotosUI
+import UniformTypeIdentifiers
 
 struct AddLayerSheet: View {
     @Bindable var editor: EditorState
@@ -13,6 +14,10 @@ struct AddLayerSheet: View {
     @State private var errorText: String?
     @State private var category = 0
     @State private var symbolQuery = ""
+    @State private var mediaItem: PhotosPickerItem?
+    @State private var mediaFill = true
+    @State private var pickingFile = false
+    @State private var busyText = ""
 
     private struct TextStyle {
         let title: String
@@ -54,6 +59,7 @@ struct AddLayerSheet: View {
                 VStack(spacing: 14) {
                     textSection
                     shapeSection
+                    mediaSection
                     photoSection
                     stickerSection
                     if let errorText {
@@ -68,7 +74,7 @@ struct AddLayerSheet: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .overlay {
                 if busy {
-                    ProgressView(cutoutBackground ? "Cutting out subject" : "Loading photo")
+                    ProgressView(busyText.isEmpty ? (cutoutBackground ? "Cutting out subject" : "Loading photo") : busyText)
                         .padding(24)
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
                 }
@@ -76,6 +82,10 @@ struct AddLayerSheet: View {
         }
         .preferredColorScheme(.dark)
         .onChange(of: photoItem) { _, item in handlePhoto(item) }
+        .onChange(of: mediaItem) { _, item in handleMedia(item) }
+        .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.gif, .movie, .png, .webP]) { result in
+            if case let .success(url) = result { handleFile(url) }
+        }
     }
 
     private func header(_ s: String) -> some View {
@@ -119,6 +129,37 @@ struct AddLayerSheet: View {
                 .font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
         }
         .padding(14).panelCard()
+    }
+
+    private var mediaSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            header("GIF or Video")
+            Toggle(isOn: $mediaFill) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Fill the screen").font(.system(size: 14, weight: .medium))
+                    Text("Use it as a moving background instead of a small layer")
+                        .font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+                }
+            }.tint(Theme.accent)
+            HStack(spacing: 8) {
+                PhotosPicker(selection: $mediaItem, matching: .any(of: [.videos, .images])) {
+                    pill("From Photos", "play.rectangle.on.rectangle")
+                }
+                Button { pickingFile = true } label: { pill("From Files", "folder") }
+                    .buttonStyle(.plain)
+            }
+            Text("GIFs and videos loop on the wallpaper. Long videos use the first few seconds.")
+                .font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+        }
+        .padding(14).panelCard()
+    }
+
+    private func pill(_ title: String, _ icon: String) -> some View {
+        Label(title, systemImage: icon)
+            .font(.system(size: 14, weight: .semibold))
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .foregroundStyle(.white)
     }
 
     private var photoSection: some View {
@@ -251,6 +292,70 @@ struct AddLayerSheet: View {
                 finish()
             }
         }
+    }
+
+    private func handleMedia(_ item: PhotosPickerItem?) {
+        guard let item else { return }
+        let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) }
+        start(isVideo ? "Reading video" : "Reading GIF")
+        Task {
+            var out: DecodedMedia?
+            if isVideo {
+                if let movie = try? await item.loadTransferable(type: PickedMovie.self) {
+                    let u = movie.url
+                    out = await Task.detached { await MediaDecoder.video(u) }.value
+                    try? FileManager.default.removeItem(at: movie.url)
+                }
+            } else if let data = try? await item.loadTransferable(type: Data.self) {
+                out = await Task.detached { MediaDecoder.gif(data) }.value
+            }
+            mediaItem = nil
+            addMedia(out, wasVideo: isVideo)
+        }
+    }
+
+    private func handleFile(_ url: URL) {
+        let isVideo = UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) ?? false
+        start(isVideo ? "Reading video" : "Reading GIF")
+        Task {
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            var out: DecodedMedia?
+            if isVideo {
+                out = await Task.detached { await MediaDecoder.video(url) }.value
+            } else if let data = try? Data(contentsOf: url) {
+                out = await Task.detached { MediaDecoder.gif(data) }.value
+            }
+            addMedia(out, wasVideo: isVideo)
+        }
+    }
+
+    private func start(_ text: String) {
+        busyText = text
+        busy = true
+        errorText = nil
+    }
+
+    private func addMedia(_ media: DecodedMedia?, wasVideo: Bool) {
+        busy = false
+        busyText = ""
+        guard let media else {
+            Haptics.fail()
+            errorText = wasVideo ? "Couldn't read that video." : "That image isn't animated. Add it as a photo instead."
+            return
+        }
+        let ids = media.frames.map { ImageStore.shared.save(UIImage(cgImage: $0)) }
+        let first = ids.first.flatMap { ImageStore.shared.load($0) }
+        let spec = MediaSpec(frames: ids, fps: media.fps, isVideo: media.isVideo)
+        var layer = Layer(name: media.isVideo ? "Video" : "GIF", content: .media(spec),
+                          position: CGPoint(x: 0.5, y: mediaFill ? 0.5 : 0.62),
+                          depth: mediaFill ? .background : .floating)
+        if mediaFill {
+            layer.scale = MediaSpec.fillScale(first, deviceAspect: editor.project.device.aspect)
+        }
+        if media.trimmed { print("[MK] media trimmed to \(ids.count) frames") }
+        editor.addLayer(layer)
+        finish()
     }
 
     private func finish() { onAdd(); dismiss() }

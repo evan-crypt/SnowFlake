@@ -278,6 +278,7 @@ struct InspectorPanel: View {
             case let .photo(_, radius): photoControls(radius)
             case let .sticker(symbol, color): stickerControls(symbol, color)
             case let .shape(spec): ShapeControls(editor: editor, spec: spec)
+            case let .media(m): mediaControls(m)
             }
         }
     }
@@ -288,6 +289,47 @@ struct InspectorPanel: View {
                 get: { radius },
                 set: { v in editor.updateSelected { if case let .photo(pid, _) = $0.content { $0.content = .photo(imageID: pid, cornerRadius: v) } } }),
                       range: 0...300, format: "%.0f") { editor.checkpoint() }
+        }
+    }
+
+    private func editMedia(_ f: @escaping (inout MediaSpec) -> Void) {
+        editor.updateSelected {
+            if case var .media(m) = $0.content { f(&m); $0.content = .media(m) }
+        }
+    }
+
+    private func mediaControls(_ m: MediaSpec) -> some View {
+        card(m.isVideo ? "Video" : "GIF") {
+            Text("\(m.frames.count) frames, \(String(format: "%.1f", m.duration)) s loop")
+                .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+            SliderRow(title: "Speed", value: Binding(get: { m.speed }, set: { v in editMedia { $0.speed = v } }),
+                      range: 0.25...3, format: "%.2fx") { editor.checkpoint() }
+            Toggle(isOn: Binding(get: { m.bounce }, set: { v in editor.checkpoint(); editMedia { $0.bounce = v } })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Bounce").font(.system(size: 13, weight: .medium))
+                    Text("Plays forward then backward for a seamless loop")
+                        .font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+                }
+            }.tint(Theme.accent)
+            SliderRow(title: "Corner radius", value: Binding(get: { m.cornerRadius }, set: { v in editMedia { $0.cornerRadius = v } }),
+                      range: 0...300, format: "%.0f") { editor.checkpoint() }
+            Button {
+                editor.checkpoint()
+                let img = m.frames.first.flatMap { ImageStore.shared.load($0) }
+                let scale = MediaSpec.fillScale(img, deviceAspect: editor.project.device.aspect)
+                editor.updateSelected {
+                    $0.position = CGPoint(x: 0.5, y: 0.5)
+                    $0.rotation = 0
+                    $0.scale = scale
+                }
+                Haptics.tap()
+            } label: {
+                Label("Fill the screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .background(Theme.surfaceHigh, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .buttonStyle(.plain)
         }
     }
 

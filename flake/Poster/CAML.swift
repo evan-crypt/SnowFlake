@@ -10,6 +10,12 @@ struct CAMLAnim {
     var autoreverses: Bool = false
     var repeatForever: Bool = true
     var timingFunction: String = "linear"
+    var images: [String] = []
+
+    static func frames(_ files: [String], duration: Double, autoreverses: Bool) -> CAMLAnim {
+        CAMLAnim(keyPath: "contents", values: [], duration: duration,
+                 autoreverses: autoreverses, images: files)
+    }
 }
 
 struct WallpaperProperty {
@@ -174,9 +180,7 @@ enum CAML {
         let animXML = i.anims.isEmpty ? "" : animsXML(i.anims)
         return """
               <CALayer id="\(i.id)" name="\(xmlEscape(i.name))" bounds="0 0 \(fmt(i.boundsW)) \(fmt(i.boundsH))" position="\(fmt(i.centerX)) \(fmt(i.centerY))" geometryFlipped="0" masksToBounds="0" opacity="\(fmt(i.opacity))" transform.rotation.z="\(fmt(i.rotationZ))" transform="rotate(\(fmt(deg))deg)" cornerRadius="0" allowsEdgeAntialiasing="1" allowsGroupOpacity="1" contentsFormat="RGBA8" cornerCurve="circular">\(blendXML)
-                <contents>
-                  <CGImage src="assets/\(i.assetFile)"/>
-                </contents>\(animXML)
+                <contents type="CGImage" src="assets/\(xmlEscape(i.assetFile))"/>\(animXML)
               </CALayer>
 
         """
@@ -184,39 +188,43 @@ enum CAML {
 
     private static func animsXML(_ anims: [CAMLAnim]) -> String {
         var inner = ""
-        for (idx, a) in anims.enumerated() {
-            let begin = a.beginTime == 0 ? "1e-100" : fmt(a.beginTime)
-            let timeOffsetAttr = a.timeOffset != 0 ? " timeOffset=\"\(fmt(a.timeOffset))\"" : ""
-            let repeatAttrs = a.repeatForever
-                ? "repeatCount=\"inf\" repeatDuration=\"inf\" fillMode=\"both\""
-                : "repeatCount=\"1\" fillMode=\"both\""
-            let valuesXML = a.values.map { "              <real value=\"\(fmt($0))\"/>" }.joined(separator: "\n")
-            let keyTimesXML: String
-            if let kts = a.keyTimes, kts.count == a.values.count {
-                let items = kts.map { "              <real value=\"\(fmt($0))\"/>" }.joined(separator: "\n")
-                keyTimesXML = """
+        for a in anims {
+            let isFrames = !a.images.isEmpty
+            let count = isFrames ? a.images.count : a.values.count
+            guard count >= 2 || (isFrames && count >= 1) else { continue }
+            var attrs = "type=\"CAKeyframeAnimation\""
+            if isFrames { attrs += " calculationMode=\"discrete\"" }
+            attrs += " keyPath=\"\(a.keyPath)\""
+            if a.autoreverses { attrs += " autoreverses=\"1\"" }
+            attrs += " beginTime=\"\(a.beginTime == 0 ? "1e-100" : fmt(a.beginTime))\""
+            if a.timeOffset != 0 { attrs += " timeOffset=\"\(fmt(a.timeOffset))\"" }
+            attrs += " duration=\"\(fmt(max(0.01, a.duration)))\" fillMode=\"both\" removedOnCompletion=\"0\""
+            attrs += a.repeatForever ? " repeatCount=\"inf\"" : " repeatCount=\"1\""
 
-                    <keyTimes>
-            \(items)
-                    </keyTimes>
-            """
-            } else {
-                keyTimesXML = ""
+            var body = ""
+            if !isFrames, let kts = a.keyTimes, kts.count == count {
+                body += "            <keyTimes>\n"
+                for t in kts { body += "              <real value=\"\(fmt(t))\"/>\n" }
+                body += "            </keyTimes>\n"
             }
-            inner += """
-                  <animation key="animation-\(idx)" type="CAKeyframeAnimation" keyPath="\(a.keyPath)" autoreverses="\(a.autoreverses ? 1 : 0)" beginTime="\(begin)"\(timeOffsetAttr) duration="\(fmt(a.duration))" removedOnCompletion="0" \(repeatAttrs) calculationMode="linear" timingFunction="\(a.timingFunction)">
-                    <values>
-            \(valuesXML)
-                    </values>\(keyTimesXML)
-                  </animation>
-
-            """
+            if !isFrames, a.timingFunction != "linear" {
+                body += "            <timingFunctions>\n"
+                for _ in 0..<(count - 1) {
+                    body += "              <CAMediaTimingFunction value=\"\(a.timingFunction)\"/>\n"
+                }
+                body += "            </timingFunctions>\n"
+            }
+            body += "            <values>\n"
+            if isFrames {
+                for f in a.images { body += "              <CGImage src=\"assets/\(xmlEscape(f))\"/>\n" }
+            } else {
+                for v in a.values { body += "              <real value=\"\(fmt(v))\"/>\n" }
+            }
+            body += "            </values>\n"
+            inner += "          <animation \(attrs)>\n\(body)          </animation>\n"
         }
-        return """
-
-                <animations>
-            \(inner)    </animations>
-        """
+        guard !inner.isEmpty else { return "" }
+        return "\n        <animations>\n\(inner)        </animations>"
     }
 
     private static func fmt(_ v: Double) -> String {

@@ -110,6 +110,13 @@ enum TendiesImporter {
         case let .text(s, size, c):
             let spec = TextSpec(string: s, fontSize: max(8, size / k), weight: 4, color: c)
             layer = Layer(name: n.name ?? "Text", content: .text(spec), position: pos)
+        case let .media(frames, duration, bounce):
+            let ids = frames.map { ImageStore.shared.save($0, maxDimension: 1200) }
+            var spec = MediaSpec(frames: ids, fps: Double(ids.count) / max(0.05, duration))
+            spec.bounce = bounce
+            spec.cornerRadius = n.corner / k
+            layer = Layer(name: n.name ?? "Animation", content: .media(spec),
+                          position: pos, scale: max(0.02, n.w / (600 * k)))
         }
         layer.rotation = n.rotation
         layer.opacity = min(max(n.opacity, 0), 1)
@@ -121,7 +128,8 @@ enum TendiesImporter {
             guard let kp = AnimKeyPath(rawValue: a.keyPath), a.values.count >= 2 else { continue }
             var values = a.values
             if kp == .positionX { values = values.map { $0 + n.offsetX } }
-            if kp == .positionY { values = values.map { $0 + n.offsetY } }
+            if kp == .positionY { values = values.map { docH - ($0 + n.offsetY) } }
+            if kp == .rotationZ { values = values.map { -$0 } }
             let times = a.keyTimes.count == values.count
                 ? a.keyTimes
                 : values.indices.map { Double($0) / Double(values.count - 1) }
@@ -167,12 +175,14 @@ final class CAMLReader: NSObject, XMLParserDelegate {
         case image(UIImage)
         case color(RGBAColor)
         case text(String, Double, RGBAColor)
+        case media([UIImage], Double, Bool)
 
         var tag: String {
             switch self {
             case .image: return "img"
             case .color: return "col"
             case .text: return "txt"
+            case .media: return "mov"
             }
         }
     }
@@ -186,6 +196,7 @@ final class CAMLReader: NSObject, XMLParserDelegate {
         var repeats = true
         var timeOffset: Double = 0
         var timing: AnimTimingFunction = .linear
+        var images: [String] = []
     }
 
     struct Node {
@@ -221,6 +232,7 @@ final class CAMLReader: NSObject, XMLParserDelegate {
     private let base: URL
     private var stack: [Frame] = []
     private var anim: Anim?
+    private var animIsP = false
     private var inValues = false
     private var inKeyTimes = false
     private(set) var nodes: [Node] = []
@@ -248,29 +260,20 @@ final class CAMLReader: NSObject, XMLParserDelegate {
         guard !stack.isEmpty else { return }
         switch el {
         case "contents":
-            if let src = a["src"] { stack[stack.count - 1].src = src }
+            if anim == nil, let src = a["src"] { stack[stack.count - 1].src = src }
         case "CGImage":
-            if let src = a["src"] { stack[stack.count - 1].src = src }
+            guard let src = a["src"] else { return }
+            if inValues { anim?.images.append(src) } else if anim == nil { stack[stack.count - 1].src = src }
+        case "CAMediaTimingFunction":
+            if anim != nil { anim?.timing = timing(a["value"]) }
+        case "p" where (a["type"] ?? "").hasSuffix("Animation"):
+            startAnim(a)
+            animIsP = anim != nil
         case "compositingFilter":
             if let f = a["filter"] ?? a["type"], let b = BlendMode(rawValue: f) { stack[stack.count - 1].blend = b }
         case "animation":
-            guard let kp = a["keyPath"] else { return }
-            var an = Anim(keyPath: kp)
-            an.duration = Double(a["duration"] ?? "") ?? 1
-            an.autoreverses = a["autoreverses"] == "1" || a["autoreverses"] == "true"
-            let rc = (a["repeatCount"] ?? "").lowercased()
-            an.repeats = rc == "inf" || rc == "infinity" || (Double(rc) ?? 1) > 1000
-            an.timeOffset = Double(a["timeOffset"] ?? "") ?? 0
-            switch a["timingFunction"] ?? "" {
-            case "easeIn": an.timing = .easeIn
-            case "easeOut": an.timing = .easeOut
-            case "easeInEaseOut", "default": an.timing = .easeInOut
-            default: an.timing = .linear
-            }
-            if let from = a["fromValue"].flatMap(Double.init), let to = a["toValue"].flatMap(Double.init) {
-                an.values = [from, to]
-            }
-            anim = an
+            startAnim(a)
+            animIsP = false
         case "values": inValues = anim != nil
         case "keyTimes": inKeyTimes = anim != nil
         case "real", "integer", "NSNumber":
@@ -285,18 +288,62 @@ final class CAMLReader: NSObject, XMLParserDelegate {
         case "values": inValues = false
         case "keyTimes": inKeyTimes = false
         case "animation":
-            if let an = anim, !stack.isEmpty { stack[stack.count - 1].anims.append(an) }
-            anim = nil
+            endAnim()
+        case "p" where animIsP:
+            endAnim()
         default:
             if CAMLReader.layerTags.contains(el) { popLayer() }
         }
     }
 
+    private func startAnim(_ a: [String: String]) {
+        guard anim == nil, let kp = a["keyPath"] else { return }
+        var an = Anim(keyPath: kp)
+        an.duration = Double(a["duration"] ?? "") ?? 1
+        an.autoreverses = a["autoreverses"] == "1" || a["autoreverses"] == "true"
+        let rc = (a["repeatCount"] ?? "").lowercased()
+        let rd = (a["repeatDuration"] ?? "").lowercased()
+        an.repeats = rc == "inf" || rc == "infinity" || (Double(rc) ?? 1) > 1000
+            || rd == "inf" || rd == "infinity" || (Double(rd) ?? 0) > 10000
+        an.timeOffset = Double(a["timeOffset"] ?? "") ?? 0
+        an.timing = timing(a["timingFunction"])
+        if let from = a["fromValue"].flatMap(Double.init), let to = a["toValue"].flatMap(Double.init) {
+            an.values = [from, to]
+        }
+        anim = an
+    }
+
+    private func endAnim() {
+        if let an = anim, !stack.isEmpty { stack[stack.count - 1].anims.append(an) }
+        anim = nil
+        animIsP = false
+        inValues = false
+        inKeyTimes = false
+    }
+
+    private func timing(_ s: String?) -> AnimTimingFunction {
+        switch s ?? "" {
+        case "easeIn": return .easeIn
+        case "easeOut": return .easeOut
+        case "easeInEaseOut", "default": return .easeInOut
+        default: return .linear
+        }
+    }
+
+    private func scale(_ a: [String: String]) -> (Double, Double) {
+        guard let t = a["transform"], let r = t.range(of: "scale("),
+              let end = t[r.upperBound...].firstIndex(of: ")") else { return (1, 1) }
+        let v = nums(String(t[r.upperBound..<end]))
+        guard let sx = v.first else { return (1, 1) }
+        return (sx, v.count > 1 ? v[1] : sx)
+    }
+
     private func pushLayer(_ tag: String, _ a: [String: String]) {
         let b = nums(a["bounds"])
         let p = nums(a["position"])
-        let w = b.count >= 4 ? b[2] : 0
-        let h = b.count >= 4 ? b[3] : 0
+        let (sx, sy) = scale(a)
+        let w = (b.count >= 4 ? b[2] : 0) * abs(sx)
+        let h = (b.count >= 4 ? b[3] : 0) * abs(sy)
         let anchor = nums(a["anchorPoint"])
         let ax = anchor.count >= 2 ? anchor[0] : 0.5
         let ay = anchor.count >= 2 ? anchor[1] : 0.5
@@ -331,23 +378,31 @@ final class CAMLReader: NSObject, XMLParserDelegate {
     private func popLayer() {
         guard let f = stack.popLast() else { return }
         let a = f.attrs
-        var kind: Kind?
-        if let src = f.src, let img = image(src) {
+        var anims = f.anims
+        var kind: Kind? = frames(&anims)
+        if kind == nil, let src = f.src, let img = image(src) {
             kind = .image(img)
-        } else if f.isText, let s = a["string"], !s.isEmpty {
+        } else if kind == nil, f.isText, let s = a["string"], !s.isEmpty {
             let size = Double(a["fontSize"] ?? "") ?? 36
             kind = .text(s, size, color(a["foregroundColor"]) ?? .white)
-        } else if !stack.isEmpty, let c = color(a["backgroundColor"]), c.a > 0.01, f.w > 0, f.h > 0 {
+        } else if kind == nil, !stack.isEmpty, let c = color(a["backgroundColor"]), c.a > 0.01, f.w > 0, f.h > 0 {
             kind = .color(c)
         }
         guard let kind else { return }
         let node = Node(kind: kind, name: a["name"], src: f.src ?? kind.tag,
-                        cx: f.cx, cy: f.cy, w: f.w, h: f.h,
+                        cx: f.cx, cy: docH - f.cy, w: f.w, h: f.h,
                         offsetX: f.originX, offsetY: f.originY,
-                        rotation: rotation(a), opacity: f.opacity,
+                        rotation: -rotation(a), opacity: f.opacity,
                         corner: Double(a["cornerRadius"] ?? "") ?? 0,
-                        hidden: f.hidden, blend: f.blend, depth: f.depth, anims: f.anims)
+                        hidden: f.hidden, blend: f.blend, depth: f.depth, anims: anims)
         nodes.insert(node, at: min(f.start, nodes.count))
+    }
+
+    private func frames(_ anims: inout [Anim]) -> Kind? {
+        guard let i = anims.firstIndex(where: { $0.keyPath == "contents" && $0.images.count > 1 }) else { return nil }
+        let an = anims.remove(at: i)
+        let imgs = an.images.prefix(90).compactMap { image($0) }
+        return imgs.count > 1 ? .media(imgs, an.duration, an.autoreverses) : nil
     }
 
     private func image(_ src: String) -> UIImage? {

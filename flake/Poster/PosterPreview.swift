@@ -18,7 +18,10 @@ struct PosterPreview: View {
             ZStack {
                 Color.black
                 wallpaper(size)
-                Color.black.opacity(0.30 * progress)
+                Color.black.opacity(0.12 * progress)
+                HomeOverlay(size: size)
+                    .scaleEffect(1.08 - 0.08 * progress)
+                    .opacity(max(0, progress * 1.4 - 0.4))
                 lockLayer(size).opacity(max(0, 1 - progress * 1.6))
                 controls
             }
@@ -40,8 +43,7 @@ struct PosterPreview: View {
                                animated: true, stateProgress: progress, playAnims: true,
                                showClock: progress < 0.25)
             .frame(width: w, height: h)
-            .scaleEffect(1 + 0.06 * progress + revealScale)
-            .blur(radius: 10 * progress)
+            .scaleEffect(1 + 0.03 * progress + revealScale)
             .offset(revealOffset)
             .opacity(revealOpacity)
             .rotationEffect(.degrees(revealRotation))
@@ -106,6 +108,7 @@ struct PosterPreview: View {
             .onEnded { v in
                 dragStart = nil
                 let target = (progress > 0.4 || v.predictedEndTranslation.height < -200) ? 1.0 : 0.0
+                Haptics.soft()
                 withAnimation(.spring(response: 0.5, dampingFraction: 0.82)) { progress = target }
             }
     }

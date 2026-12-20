@@ -15,7 +15,7 @@ struct WallpaperCanvas: View {
 
     private var needsClock: Bool {
         animated && project.layers.contains {
-            !$0.isHidden && ($0.spin.enabled || (playAnims && !$0.animations.isEmpty))
+            !$0.isHidden && ($0.spin.enabled || $0.isMoving || (playAnims && !$0.animations.isEmpty))
         }
     }
 
@@ -49,7 +49,7 @@ struct WallpaperCanvas: View {
         let x = an.x ?? (layer.position.x + st.dx)
         let y = an.y ?? (layer.position.y + st.dy)
         let rot = an.rot ?? (layer.rotation + spinAngle(layer, t))
-        return LayerBody(layer: layer, k: k)
+        return LayerBody(layer: layer, k: k, time: animated ? t : 0)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { s in
                 onSize?(layer.id, s)
             }
@@ -170,6 +170,13 @@ struct WallpaperCanvas: View {
         let dx = cos(rad) * 0.5, dy = sin(rad) * 0.5
         return start ? UnitPoint(x: 0.5 - dx, y: 0.5 - dy)
                      : UnitPoint(x: 0.5 + dx, y: 0.5 + dy)
+    }
+}
+
+extension Layer {
+    var isMoving: Bool {
+        if case let .media(m) = content { return m.frames.count > 1 }
+        return false
     }
 }
 

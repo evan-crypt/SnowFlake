@@ -25,7 +25,7 @@ struct GalleryView: View {
                         ForEach(library.projects) { project in
                             ProjectThumbnail(project: project)
                                 .contentShape(Rectangle())
-                                .onTapGesture { editing = project }
+                                .onTapGesture { Haptics.tap(); editing = project }
                                 .contextMenu { menu(project) }
                         }
                     }
@@ -72,7 +72,7 @@ struct GalleryView: View {
                                 isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                                 titleVisibility: .visible) {
                 Button("Delete", role: .destructive) {
-                    if let p = deleting { withAnimation { library.delete(p) } }
+                    if let p = deleting { Haptics.warn(); withAnimation { library.delete(p) } }
                     deleting = nil
                 }
             }
@@ -88,7 +88,7 @@ struct GalleryView: View {
         Button("Add to Home", systemImage: "tray.and.arrow.down") { addToHome(project) }
         Button("Share .tendies", systemImage: "square.and.arrow.up") { share(project) }
         Button("Rename", systemImage: "pencil") { newName = project.name; renaming = project }
-        Button("Duplicate", systemImage: "plus.square.on.square") { library.duplicate(project) }
+        Button("Duplicate", systemImage: "plus.square.on.square") { Haptics.tap(); library.duplicate(project) }
         Divider()
         Button("Delete", systemImage: "trash", role: .destructive) { deleting = project }
     }
@@ -98,7 +98,9 @@ struct GalleryView: View {
         if let project = TendiesImporter.project(from: url) {
             library.upsert(project)
             editing = project
+            Haptics.ok()
         } else {
+            Haptics.fail()
             toast = "Couldn't read that file"
         }
     }
@@ -107,7 +109,9 @@ struct GalleryView: View {
         Task { @MainActor in
             do {
                 shareURL = IdentifiableURL(url: try TendiesExporter.export(project, fileName: project.name))
+                Haptics.ok()
             } catch {
+                Haptics.fail()
                 toast = "Export failed: \(error.localizedDescription)"
             }
         }
@@ -118,8 +122,10 @@ struct GalleryView: View {
             do {
                 let url = try TendiesExporter.export(project, fileName: project.name)
                 let n = PosterFuncs.shared.importwall(.success(url))
+                n > 0 ? Haptics.ok() : Haptics.fail()
                 toast = n > 0 ? "Added to Home" : "Couldn't add it. See logs."
             } catch {
+                Haptics.fail()
                 toast = "Export failed: \(error.localizedDescription)"
             }
         }
@@ -187,7 +193,7 @@ struct TemplatePicker: View {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 140, maximum: 200), spacing: 16)], spacing: 18) {
                     ForEach(Array(templates.enumerated()), id: \.offset) { _, item in
-                        Button { onPick(item.1) } label: {
+                        Button { Haptics.tap(); onPick(item.1) } label: {
                             ProjectThumbnail(project: item.1)
                                 .contentShape(Rectangle())
                         }

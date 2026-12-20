@@ -11,6 +11,7 @@ struct SettingsView: View {
     @AppStorage("snowEnabled") private var snowEnabled = true
     @AppStorage("snowAmount") private var snowAmount = 0.5
     @AppStorage("palette") private var palette = Palette.evergreen.rawValue
+    @AppStorage("haptics") private var haptics = true
     @State private var toast: String?
     @State private var shareLog: IdentifiableURL?
     @State private var confirm: Reset?
@@ -35,6 +36,8 @@ struct SettingsView: View {
                         .tag(p.rawValue)
                     }
                 }
+                Toggle("Haptics", isOn: $haptics)
+                    .onChange(of: haptics) { _, on in if on { Haptics.tap() } }
                 Toggle("Snowfall", isOn: $snowEnabled)
                 if snowEnabled {
                     HStack {
@@ -77,6 +80,7 @@ struct SettingsView: View {
                         return
                     }
                     wf.save("com.apple.PosterBoard", mgr.pbpath)
+                    Haptics.ok()
                     toast = "Path saved"
                 }.disabled(mgr.pbpath.isEmpty)
 
@@ -135,7 +139,10 @@ struct SettingsView: View {
     }
 
     private func logButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            Haptics.tap()
+            action()
+        } label: {
             Label(title, systemImage: icon)
                 .font(.subheadline.weight(.semibold))
                 .frame(maxWidth: .infinity, minHeight: 36)
@@ -153,9 +160,11 @@ struct SettingsView: View {
                 try FileManager.default.removeItem(at: folders)
             }
             print("[RM] reset \(tag)")
+            Haptics.ok()
             toast = "Reset done"
         }catch{
             print("[RM] can't reset \(tag): \(error.localizedDescription)")
+            Haptics.fail()
             toast = "Reset failed. See logs."
         }
     }
