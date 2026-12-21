@@ -32,7 +32,11 @@ struct PosterPreview: View {
         .ignoresSafeArea()
         .statusBarHidden()
         .background(Color.black.ignoresSafeArea())
-        .onAppear { playReveal() }
+        .onAppear {
+            playReveal()
+            if project.usesGyro { Tilt.shared.hold() }
+        }
+        .onDisappear { if project.usesGyro { Tilt.shared.release() } }
         .onReceive(clockTimer) { now = $0 }
     }
 
@@ -42,7 +46,8 @@ struct PosterPreview: View {
         if h < size.height { h = size.height; w = h * aspect }
         return WallpaperCanvas(project: project, size: CGSize(width: w, height: h),
                                animated: true, stateProgress: progress, playAnims: true,
-                               showClock: progress < 0.25, epoch: epoch)
+                               showClock: progress < 0.25, epoch: epoch,
+                               liveTilt: project.usesGyro)
             .frame(width: w, height: h)
             .scaleEffect(1 + 0.03 * progress + revealScale)
             .offset(revealOffset)

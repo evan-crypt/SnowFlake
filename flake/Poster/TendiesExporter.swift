@@ -94,6 +94,10 @@ enum TendiesExporter {
     private static func buildWallpaper(_ project: WallpaperProject, into dir: URL) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        if project.usesGyro {
+            try buildGyro(project, into: dir)
+            return
+        }
 
         let wallpaperPlist: [String: Any] = [
             "assets": ["lockAndHome": ["default": [
@@ -166,6 +170,140 @@ enum TendiesExporter {
             try CAML.indexXML(docW: docW, docH: docH).write(to: ca.appendingPathComponent("index.xml"), atomically: true, encoding: .utf8)
             try CAML.layeredMain(docW: docW, docH: docH, items: items[p] ?? [], opaque: p == .background)
                 .write(to: ca.appendingPathComponent("main.caml"), atomically: true, encoding: .utf8)
+        }
+    }
+
+    @MainActor
+    private static func buildGyro(_ project: WallpaperProject, into dir: URL) throws {
+        let plist: [String: Any] = [
+            "preferredProminentColor": ["default": "#FFFFFF"],
+            "contentVersion": 1.07,
+            "assets": ["lockAndHome": ["default": [
+                "assetFileName": "wallpaper.ca",
+                "identifier": 7920,
+                "name": "Lavender",
+                "type": "ParameterizedCA",
+            ]]],
+            "version": 6,
+            "family": "Marble",
+            "preferredTitleColor": ["#FFFFFF02"],
+            "logicalScreenClass": "any",
+            "appearanceAware": false,
+            "identifier": 7920,
+            "productTypes": ["iPhone18,3"],
+            "wantsDeviceMotion": true,
+            "name": "Lavender",
+        ]
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
+        try data.write(to: dir.appendingPathComponent("Wallpaper.plist"))
+
+        let ca = dir.appendingPathComponent("wallpaper.ca", isDirectory: true)
+        let assets = ca.appendingPathComponent("assets", isDirectory: true)
+        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+
+        var back: [CAMLItem] = [], front: [CAMLItem] = []
+        var groups: [ParallaxGroup] = []
+        var props: [WallpaperProperty] = []
+
+        let drift = max(0, project.bgParallax)
+        let bgGyro = Gyro(links: [GyroLink(axis: .x, prop: .moveX, min: drift, max: -drift),
+                                  GyroLink(axis: .y, prop: .moveY, min: drift, max: -drift)])
+        let grow = 1 + 2.2 * drift / docW
+        func bgItem(_ id: String, _ name: String, _ file: String, opacity: Double) -> CAMLItem {
+            CAMLItem(id: id, name: name, assetFile: file, boundsW: docW * grow, boundsH: docH * grow,
+                     centerX: docW / 2, centerY: docH / 2, rotationZ: 0, opacity: opacity, blend: .normal)
+        }
+
+        if let jpg = renderBackground(project, project.background).jpegData(compressionQuality: 0.92) {
+            try jpg.write(to: assets.appendingPathComponent("background.jpg"))
+            var it = bgItem("bgimg", "Background", "background.jpg", opacity: 1)
+            if drift > 0 { wrap(&it, tag: "gyro_bg", gyro: bgGyro, view: "Background", groups: &groups) }
+            back.append(it)
+        }
+        if let home = project.homeBackground,
+           let jpg = renderBackground(project, home).jpegData(compressionQuality: 0.92) {
+            try jpg.write(to: assets.appendingPathComponent("background_home.jpg"))
+            var it = bgItem("bghome", "Home Background", "background_home.jpg", opacity: 0)
+            var pose = it.lock
+            pose.opacity = 1
+            it.home = pose
+            if drift > 0 { wrap(&it, tag: "gyro_bghome", gyro: bgGyro, view: "Background", groups: &groups) }
+            props += homeProps(it, view: "Background")
+            back.append(it)
+        }
+
+        for (index, layer) in project.layers.enumerated() where !layer.isHidden {
+            let up = layer.depth == .foreground
+            guard var it = try makeLayerItem(layer, index: index, assets: assets, reveal: project.reveal,
+                                             floating: layer.depth != .background) else { continue }
+            it.name = "\(layer.name) #\(index)"
+            let view = up ? "Floating" : "Background"
+            if layer.gyro.isActive {
+                wrap(&it, tag: "gyro_\(index)", gyro: layer.gyro, view: view, groups: &groups)
+            }
+            props += homeProps(it, view: view)
+            if up { front.append(it) } else { back.append(it) }
+        }
+
+        let (particleItems, sprites) = particleContent(project.particles)
+        for (file, image) in sprites {
+            if let png = image.pngData() { try png.write(to: assets.appendingPathComponent(file)) }
+        }
+        front.append(contentsOf: particleItems)
+
+        try CAML.assetManifest.write(to: ca.appendingPathComponent("assetManifest.caml"), atomically: true, encoding: .utf8)
+        try CAML.indexXML(docW: docW, docH: docH).write(to: ca.appendingPathComponent("index.xml"), atomically: true, encoding: .utf8)
+        try CAML.parameterizedMain(docW: docW, docH: docH, background: back, floating: front,
+                                   properties: props, parallax: groups)
+            .write(to: ca.appendingPathComponent("main.caml"), atomically: true, encoding: .utf8)
+        print("[MK] gyro export: \(groups.count) gyro links, \(props.count) lock/home values")
+    }
+
+    private static func wrap(_ it: inout CAMLItem, tag: String, gyro: Gyro, view: String,
+                             groups: inout [ParallaxGroup]) {
+        let cx = it.centerX, cy = it.centerY
+        it.centerX = 0
+        it.centerY = 0
+        if var h = it.home {
+            h.x -= cx
+            h.y -= cy
+            it.home = h
+        }
+        for i in it.anims.indices where !it.anims[i].additive {
+            switch it.anims[i].keyPath {
+            case "position.x": it.anims[i].values = it.anims[i].values.map { $0 - cx }
+            case "position.y": it.anims[i].values = it.anims[i].values.map { $0 - cy }
+            default: break
+            }
+        }
+        it.gyro = CAMLGyro(name: tag, x: cx, y: cy, perspective: gyro.has3D ? gyro.depth : nil)
+        for l in gyro.links.prefix(10) {
+            let (a, b) = caRange(l)
+            groups.append(ParallaxGroup(axis: l.axis.rawValue, keyPath: l.prop.keyPath, layerName: tag,
+                                        min: a, max: b, title: l.prop.rawValue, view: view))
+        }
+    }
+
+    static func caRange(_ l: GyroLink) -> (Double, Double) {
+        let r = Double.pi / 180
+        switch l.prop {
+        case .moveX: return (l.min, l.max)
+        case .moveY: return (-l.min, -l.max)
+        case .spin, .tiltX: return ((-l.min * r * 1e5).rounded() / 1e5, (-l.max * r * 1e5).rounded() / 1e5)
+        case .tiltY: return ((l.min * r * 1e5).rounded() / 1e5, (l.max * r * 1e5).rounded() / 1e5)
+        }
+    }
+
+    private static func homeProps(_ it: CAMLItem, view: String) -> [WallpaperProperty] {
+        guard let h = it.home else { return [] }
+        let l = it.lock
+        let pairs: [(String, Double, Double)] = [
+            ("position.x", l.x, h.x), ("position.y", l.y, h.y), ("opacity", l.opacity, h.opacity),
+            ("bounds.size.width", l.w, h.w), ("bounds.size.height", l.h, h.h),
+            ("transform.rotation.z", l.rot, h.rot),
+        ]
+        return pairs.filter { abs($0.1 - $0.2) > 0.0001 }.map {
+            WallpaperProperty(keyPath: $0.0, layerName: it.name, view: view, vLock: $0.1, vHome: $0.2, vSleep: $0.1)
         }
     }
 
@@ -357,6 +495,7 @@ enum TendiesExporter {
         bgOnly.particles = ParticleEffect()
         bgOnly.background = style
         bgOnly.homeBackground = nil
+        bgOnly.bgParallax = 0
         let view = WallpaperCanvas(project: bgOnly, size: CGSize(width: docW, height: docH), animated: false)
         let renderer = ImageRenderer(content: view)
         renderer.scale = assetScale

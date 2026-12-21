@@ -387,6 +387,7 @@ struct Layer: Identifiable, Codable, Hashable {
     var locked: Bool = false
     var flipX: Bool = false
     var motion: Motion = Motion()
+    var gyro: Gyro = Gyro()
 
     var symbolName: String {
         switch content {
@@ -401,7 +402,7 @@ struct Layer: Identifiable, Codable, Hashable {
     enum CodingKeys: String, CodingKey {
         case id, name, content, position, scale, rotation, opacity, isHidden
         case blend, depth, spin, states, animations
-        case shadow, adjust, locked, flipX, motion
+        case shadow, adjust, locked, flipX, motion, gyro
     }
 
     init(id: UUID = UUID(), name: String, content: LayerContent,
@@ -437,6 +438,7 @@ struct Layer: Identifiable, Codable, Hashable {
         locked = try c.decodeIfPresent(Bool.self, forKey: .locked) ?? false
         flipX = try c.decodeIfPresent(Bool.self, forKey: .flipX) ?? false
         motion = try c.decodeIfPresent(Motion.self, forKey: .motion) ?? Motion()
+        gyro = try c.decodeIfPresent(Gyro.self, forKey: .gyro) ?? Gyro()
     }
 }
 
@@ -734,12 +736,13 @@ struct WallpaperProject: Identifiable, Codable, Hashable {
     var vignette: Double = 0
     var grain: Double = 0
     var homeBackground: BackgroundStyle? = nil
+    var bgParallax: Double = 0
     var createdAt = Date()
     var modifiedAt = Date()
 
     enum CodingKeys: String, CodingKey {
         case id, name, background, layers, device, clock, role, particles, reveal, createdAt, modifiedAt
-        case bgAdjust, vignette, grain, homeBackground
+        case bgAdjust, vignette, grain, homeBackground, bgParallax
     }
 
     init(id: UUID = UUID(), name: String = "Untitled",
@@ -771,6 +774,7 @@ struct WallpaperProject: Identifiable, Codable, Hashable {
         vignette = try c.decodeIfPresent(Double.self, forKey: .vignette) ?? 0
         grain = try c.decodeIfPresent(Double.self, forKey: .grain) ?? 0
         homeBackground = try c.decodeIfPresent(BackgroundStyle.self, forKey: .homeBackground)
+        bgParallax = try c.decodeIfPresent(Double.self, forKey: .bgParallax) ?? 0
     }
 
     var imageIDs: Set<UUID> {

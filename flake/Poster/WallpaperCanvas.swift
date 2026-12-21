@@ -12,6 +12,10 @@ struct WallpaperCanvas: View {
     var onSize: ((UUID, CGSize) -> Void)? = nil
     var motionClock: Double? = nil
     var epoch: Double = 0
+    var tilt: CGPoint? = nil
+    var liveTilt = false
+
+    private var tiltNow: CGPoint? { liveTilt ? Tilt.shared.current : tilt }
 
     private var k: CGFloat { size.width / 1000 }
 
@@ -50,19 +54,38 @@ struct WallpaperCanvas: View {
         let st = stateEffect(layer)
         let an = animEffect(layer, t)
         let mo = motionPose(layer, t)
-        let x = (an.x ?? (layer.position.x + st.dx)) + CGFloat(mo.dx)
-        let y = (an.y ?? (layer.position.y + st.dy)) + CGFloat(mo.dy)
-        let rot = (an.rot ?? (layer.rotation + st.rot + spinAngle(layer, t))) + mo.rot
+        let gy = gyroPose(layer)
+        let x = (an.x ?? (layer.position.x + st.dx)) + CGFloat(mo.dx) + CGFloat(gy.dx / TendiesExporter.docW)
+        let y = (an.y ?? (layer.position.y + st.dy)) + CGFloat(mo.dy) + CGFloat(gy.dy / TendiesExporter.docH)
+        let rot = (an.rot ?? (layer.rotation + st.rot + spinAngle(layer, t))) + mo.rot + gy.rz
         let ms = CGFloat(mo.scale)
+        let persp = CGFloat(min(2, max(0.15, 450 / max(50, layer.gyro.depth))))
         return LayerBody(layer: layer, k: k, time: animated ? t : 0)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { s in
                 onSize?(layer.id, s)
             }
             .scaleEffect(x: CGFloat(layer.scale) * st.scale * an.sx * ms, y: CGFloat(layer.scale) * st.scale * an.sy * ms)
             .rotationEffect(.radians(rot))
+            .rotation3DEffect(.radians(gy.rx), axis: (x: 1, y: 0, z: 0), perspective: persp)
+            .rotation3DEffect(.radians(gy.ry), axis: (x: 0, y: 1, z: 0), perspective: persp)
             .opacity(layer.opacity * st.opacity * an.opacity * min(max(mo.alpha, 0), 1))
             .blendMode(layer.blend.swiftUI)
             .position(x: x * size.width, y: y * size.height)
+    }
+
+    private func gyroPose(_ layer: Layer) -> GyroPose {
+        guard let t = tiltNow, layer.gyro.isActive else { return GyroPose() }
+        return layer.gyro.pose(t)
+    }
+
+    private var bgScale: CGFloat {
+        CGFloat(1 + 2.2 * max(0, project.bgParallax) / TendiesExporter.docW)
+    }
+
+    private var bgShift: CGSize {
+        guard let t = tiltNow, project.bgParallax > 0 else { return .zero }
+        let s = project.bgParallax * Double(size.width) / TendiesExporter.docW
+        return CGSize(width: -s * Double(max(-1, min(1, t.x))), height: -s * Double(max(-1, min(1, t.y))))
     }
 
     private func spinAngle(_ layer: Layer, _ t: TimeInterval) -> Double {
@@ -129,6 +152,8 @@ struct WallpaperCanvas: View {
                     backgroundFill(home).opacity(min(1, p))
                 }
             }
+                .scaleEffect(bgScale)
+                .offset(bgShift)
                 .brightness(a.brightness)
                 .contrast(a.contrast)
                 .saturation(a.saturation)

@@ -35,6 +35,7 @@ struct EditorView: View {
         case background = "Canvas"
         case inspect = "Layer"
         case motion = "Motion"
+        case gyro = "Gyro"
         case add = "Add"
         var id: String { rawValue }
         var icon: String {
@@ -43,6 +44,7 @@ struct EditorView: View {
             case .background: return "paintpalette"
             case .inspect: return "slider.horizontal.3"
             case .motion: return "film"
+            case .gyro: return "gyroscope"
             case .add: return "plus"
             }
         }
@@ -164,7 +166,9 @@ struct EditorView: View {
                                 if sizes[id] != unit { sizes[id] = unit }
                             } : nil,
                             motionClock: scrubbing ? playhead : nil,
-                            epoch: epoch)
+                            epoch: epoch,
+                            tilt: editor.project.usesGyro ? .zero : nil,
+                            liveTilt: editor.project.usesGyro && panel == .gyro)
             if home && showClock {
                 HomeOverlay(size: size).transition(.opacity)
             }
@@ -346,7 +350,7 @@ struct EditorView: View {
     private func tapSelect(at location: CGPoint, canvasSize: CGSize) {
         if let layer = hit(location, canvasSize: canvasSize, includeLocked: true) {
             editor.selectedLayerID = layer.id
-            if panel != .inspect && panel != .motion { panel = .inspect }
+            if panel != .inspect && panel != .motion && panel != .gyro { panel = .inspect }
         } else {
             editor.selectedLayerID = nil
         }
@@ -511,6 +515,7 @@ struct EditorView: View {
             case .background: BackgroundPanel(editor: editor)
             case .inspect: InspectorPanel(editor: editor)
             case .motion: MotionPanel(editor: editor, playhead: $playhead, playing: $playAnims)
+            case .gyro: GyroPanel(editor: editor)
             case .add: LayerListPanel(editor: editor) { panel = .inspect }
             }
         }

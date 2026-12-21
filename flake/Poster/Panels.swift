@@ -116,7 +116,12 @@ struct LayerListPanel: View {
                 .background(Theme.surfaceHigh, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(layer.name).font(.system(size: 14, weight: .medium)).lineLimit(1)
-                Text(layer.depth.label).font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+                HStack(spacing: 5) {
+                    Text(layer.depth.label)
+                    if layer.gyro.isActive { Image(systemName: "gyroscope") }
+                    if layer.motion.isActive { Image(systemName: "film") }
+                }
+                .font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
             }
             Spacer()
             Button { editor.update(layer.id) { $0.locked.toggle() } } label: {

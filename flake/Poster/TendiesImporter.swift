@@ -77,6 +77,10 @@ enum TendiesImporter {
                     project.background = .photo(imageID: ImageStore.shared.save(img))
                     gotBackground = true
                     bgIsColor = false
+                    let moves = gyroLinks(node, parser).filter { !$0.prop.isAngle }
+                    if let peak = moves.map({ max(abs($0.min), abs($0.max)) }).max(), peak > 0 {
+                        project.bgParallax = min(40, peak.rounded())
+                    }
                     continue
                 }
                 if case let .color(c) = node.kind, !gotBackground, fullSize, still {
@@ -132,6 +136,8 @@ enum TendiesImporter {
         layer.depth = depth
         applyStates(&layer, n, reader)
         applyDrift(&layer, n, reader)
+        layer.gyro.links = Array(gyroLinks(n, reader).prefix(10))
+        if let d = n.chain.compactMap({ reader.perspectives[$0] }).last { layer.gyro.depth = d }
 
         for a in n.anims {
             guard let kp = AnimKeyPath(rawValue: a.keyPath), a.values.count >= 2 else { continue }
@@ -152,7 +158,7 @@ enum TendiesImporter {
     }
 
     private static func applyStates(_ layer: inout Layer, _ n: CAMLReader.Node, _ r: CAMLReader) {
-        guard let id = n.id, let st = r.states[id] else { return }
+        guard let st = n.id.flatMap({ r.states[$0] }) ?? n.name.flatMap({ r.props[$0] }) else { return }
         let lock = st["Locked"] ?? [:], home = st["Unlock"] ?? [:]
         func pos(_ d: [String: [Double]]) -> (Double, Double) {
             var x = n.modelX, y = n.modelY
@@ -179,6 +185,39 @@ enum TendiesImporter {
             let lr = lock["transform.rotation.z"]?.first ?? 0
             layer.states.homeRot = r.flipped ? hr - lr : -(hr - lr)
         }
+    }
+
+    static func gyroLinks(_ n: CAMLReader.Node, _ r: CAMLReader) -> [GyroLink] {
+        let deg = 180 / Double.pi
+        var out: [GyroLink] = []
+        for g in r.parallax {
+            guard let name = g["layerName"], let uid = r.nameUID[name], n.chain.contains(uid),
+                  let kp = g["keyPath"], let lo = g["mapMinTo"].flatMap(Double.init),
+                  let hi = g["mapMaxTo"].flatMap(Double.init) else { continue }
+            let axis: GyroAxis = g["axis"] == "y" ? .y : .x
+            let b = r.bases[uid] ?? (0, 0)
+            let ys: Double = r.flipped ? 1 : -1
+            let zs: Double = r.flipped ? 1 : -1
+            switch kp {
+            case "position.x":
+                out.append(GyroLink(axis: axis, prop: .moveX, min: lo - b.0, max: hi - b.0))
+            case "transform.translation.x":
+                out.append(GyroLink(axis: axis, prop: .moveX, min: lo, max: hi))
+            case "position.y":
+                out.append(GyroLink(axis: axis, prop: .moveY, min: ys * (lo - b.1), max: ys * (hi - b.1)))
+            case "transform.translation.y":
+                out.append(GyroLink(axis: axis, prop: .moveY, min: ys * lo, max: ys * hi))
+            case "transform.rotation.z":
+                out.append(GyroLink(axis: axis, prop: .spin, min: zs * lo * deg, max: zs * hi * deg))
+            case "transform.rotation.x":
+                out.append(GyroLink(axis: axis, prop: .tiltX, min: -lo * deg, max: -hi * deg))
+            case "transform.rotation.y":
+                out.append(GyroLink(axis: axis, prop: .tiltY, min: lo * deg, max: hi * deg))
+            default:
+                continue
+            }
+        }
+        return out
     }
 
     private static func applyDrift(_ layer: inout Layer, _ n: CAMLReader.Node, _ r: CAMLReader) {
@@ -314,6 +353,13 @@ final class CAMLReader: NSObject, XMLParserDelegate {
     private(set) var flipped = false
     private(set) var drifts: [Int: Drift] = [:]
     private(set) var states: [String: [String: [String: [Double]]]] = [:]
+    private(set) var parallax: [[String: String]] = []
+    private(set) var props: [String: [String: [String: [Double]]]] = [:]
+    private(set) var nameUID: [String: Int] = [:]
+    private(set) var bases: [Int: (Double, Double)] = [:]
+    private(set) var perspectives: [Int: Double] = [:]
+    private var section = 0
+    private var dict: [String: String]?
     private var nextUID = 0
     private var stateName: String?
     private var stateTarget: (String, String)?
@@ -337,7 +383,14 @@ final class CAMLReader: NSObject, XMLParserDelegate {
             return
         }
         guard !stack.isEmpty else { return }
+        if dict != nil {
+            if let v = a["value"] { dict?[el] = v }
+            return
+        }
         switch el {
+        case "wallpaperParallaxGroups": section = 1
+        case "wallpaperPropertyGroups": section = 2
+        case "NSDictionary" where section != 0: dict = [:]
         case "contents":
             if anim == nil, let src = a["src"] { stack[stack.count - 1].src = src }
         case "CGImage":
@@ -375,6 +428,10 @@ final class CAMLReader: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, didEndElement el: String, namespaceURI: String?, qualifiedName: String?) {
         switch el {
+        case "NSDictionary" where dict != nil:
+            if let d = dict { store(d) }
+            dict = nil
+        case "wallpaperParallaxGroups", "wallpaperPropertyGroups": section = 0
         case "values": inValues = false
         case "LKState": stateName = nil
         case "LKStateSetValue": stateTarget = nil
@@ -386,6 +443,13 @@ final class CAMLReader: NSObject, XMLParserDelegate {
         default:
             if CAMLReader.layerTags.contains(el) { popLayer() }
         }
+    }
+
+    private func store(_ d: [String: String]) {
+        if section == 1 { parallax.append(d); return }
+        guard let name = d["layerName"], let kp = d["keyPath"] else { return }
+        if let v = d["v_lock"].flatMap(Double.init) { props[name, default: [:]]["Locked", default: [:]][kp] = [v] }
+        if let v = d["v_home"].flatMap(Double.init) { props[name, default: [:]]["Unlock", default: [:]][kp] = [v] }
     }
 
     private func startAnim(_ a: [String: String]) {
@@ -465,6 +529,12 @@ final class CAMLReader: NSObject, XMLParserDelegate {
         let hidden = a["hidden"] == "1" || a["hidden"] == "true"
 
         nextUID += 1
+        if let n = a["name"], nameUID[n] == nil { nameUID[n] = nextUID }
+        bases[nextUID] = (px, py)
+        if let t = a["sublayerTransform"], let r = t.range(of: "perspective("),
+           let end = t[r.upperBound...].firstIndex(of: ")"), let d = Double(t[r.upperBound..<end]) {
+            perspectives[nextUID] = d
+        }
         stack.append(Frame(attrs: a, originX: ox, originY: oy, cx: cx, cy: cy, w: w, h: h,
                            opacity: (parent?.opacity ?? 1) * op,
                            hidden: (parent?.hidden ?? false) || hidden,

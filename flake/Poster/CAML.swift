@@ -28,6 +28,23 @@ struct WallpaperProperty {
     var vSleep: Double
 }
 
+struct CAMLGyro {
+    var name: String
+    var x: Double
+    var y: Double
+    var perspective: Double?
+}
+
+struct ParallaxGroup {
+    var axis: String
+    var keyPath: String
+    var layerName: String
+    var min: Double
+    var max: Double
+    var title: String
+    var view: String
+}
+
 struct CAMLPose {
     var x: Double
     var y: Double
@@ -50,6 +67,7 @@ struct CAMLItem {
     var blend: BlendMode
     var anims: [CAMLAnim] = []
     var home: CAMLPose? = nil
+    var gyro: CAMLGyro? = nil
 
     var lock: CAMLPose {
         CAMLPose(x: centerX, y: centerY, w: boundsW, h: boundsH, opacity: opacity, rot: rotationZ)
@@ -111,7 +129,8 @@ enum CAML {
 
     static func parameterizedMain(docW: Double, docH: Double,
                                   background: [CAMLItem], floating: [CAMLItem],
-                                  properties: [WallpaperProperty]) -> String {
+                                  properties: [WallpaperProperty],
+                                  parallax: [ParallaxGroup] = []) -> String {
         let cx = docW / 2, cy = docH / 2
         func container(id: String, name: String, _ items: [CAMLItem]) -> String {
             var subs = ""
@@ -131,9 +150,9 @@ enum CAML {
         -->
         <caml xmlns="http://www.apple.com/CoreAnimation/1.0">
           <CALayer id="__capRootLayer__" name="Root Layer" bounds="0 0 \(fmt(docW)) \(fmt(docH))" position="\(fmt(cx)) \(fmt(cy))" geometryFlipped="0" opacity="1" transform="rotate(0deg)" backgroundColor="0 0 0 1" cornerRadius="0" allowsEdgeAntialiasing="1" allowsGroupOpacity="1" contentsFormat="RGBA8" cornerCurve="circular">
-        \(styleXML(properties))    <sublayers>
+        \(styleXML(properties, parallax: parallax))    <sublayers>
         \(container(id: "background", name: "BACKGROUND", background))\(container(id: "floating", name: "FLOATING", floating))    </sublayers>
-          </CALayer>
+        \(statesXML(background + floating))  </CALayer>
         </caml>
         """
     }
@@ -231,8 +250,28 @@ enum CAML {
         return "    <states>\n\(states)    </states>\n    <stateTransitions>\n\(trans)    </stateTransitions>\n"
     }
 
-    private static func styleXML(_ properties: [WallpaperProperty]) -> String {
-        guard !properties.isEmpty else { return "" }
+    private static func styleXML(_ properties: [WallpaperProperty], parallax: [ParallaxGroup] = []) -> String {
+        guard !properties.isEmpty || !parallax.isEmpty else { return "" }
+        var gyro = ""
+        for g in parallax {
+            gyro += """
+                    <NSDictionary>
+                      <axis type="string" value="\(g.axis)"/>
+                      <image type="string" value="null"/>
+                      <keyPath type="string" value="\(g.keyPath)"/>
+                      <layerName type="string" value="\(xmlEscape(g.layerName))"/>
+                      <mapMaxTo type="\(numType(g.max))" value="\(fmt(g.max))"/>
+                      <mapMinTo type="\(numType(g.min))" value="\(fmt(g.min))"/>
+                      <title type="string" value="\(xmlEscape(g.title))"/>
+                      <view type="string" value="\(g.view)"/>
+                    </NSDictionary>
+
+            """
+        }
+        let gyroXML = parallax.isEmpty
+            ? "          <wallpaperParallaxGroups type=\"NSArray\"/>\n"
+            : "          <wallpaperParallaxGroups type=\"NSArray\">\n\(gyro)          </wallpaperParallaxGroups>\n"
+        let propXML: String
         var groups = ""
         for p in properties {
             groups += """
@@ -248,19 +287,42 @@ enum CAML {
 
             """
         }
+        propXML = properties.isEmpty
+            ? "          <wallpaperPropertyGroups type=\"NSArray\"/>\n"
+            : "          <wallpaperPropertyGroups type=\"NSArray\">\n\(groups)          </wallpaperPropertyGroups>\n"
         return """
             <style>
               <wallpaperBackgroundAssetNames type="NSArray"/>
               <wallpaperFloatingAssetNames type="NSArray"/>
-              <wallpaperParallaxGroups type="NSArray"/>
-              <wallpaperPropertyGroups type="NSArray">
-        \(groups)      </wallpaperPropertyGroups>
-            </style>
+        \(gyroXML)\(propXML)    </style>
 
         """
     }
 
-    private static func layerXML(_ i: CAMLItem) -> String {
+    private static func numType(_ v: Double) -> String {
+        v == v.rounded() && abs(v) < 1e9 ? "integer" : "real"
+    }
+
+    private static func layerXML(_ item: CAMLItem) -> String {
+        guard let g = item.gyro else { return plainXML(item) }
+        var inner = item
+        inner.gyro = nil
+        let persp = g.perspective.map { " sublayerTransform=\"perspective(\(fmt($0)))\"" } ?? ""
+        let common = "geometryFlipped=\"0\" masksToBounds=\"0\" opacity=\"1\" allowsEdgeAntialiasing=\"1\" allowsGroupOpacity=\"1\" contentsFormat=\"RGBA8\" cornerCurve=\"circular\""
+        return """
+              <CALayer id="hold_\(g.name)" name="hold_\(g.name)" bounds="0 0 0 0" position="\(fmt(g.x)) \(fmt(g.y))"\(persp) \(common)>
+                <sublayers>
+                  <CALayer id="\(g.name)" name="\(g.name)" bounds="0 0 0 0" position="0 0" transform.rotation.x="0" transform.rotation.y="0" transform.rotation.z="0" transform="rotate(0deg)" \(common)>
+                    <sublayers>
+        \(plainXML(inner))            </sublayers>
+                  </CALayer>
+                </sublayers>
+              </CALayer>
+
+        """
+    }
+
+    private static func plainXML(_ i: CAMLItem) -> String {
         let deg = i.rotationZ * 180 / .pi
         let blendXML = i.blend == .normal ? "" :
             "\n          <compositingFilter type=\"CAFilter\" filter=\"\(i.blend.rawValue)\" name=\"\(i.blend.rawValue)\"/>"
