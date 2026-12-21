@@ -246,6 +246,14 @@ enum TendiesExporter {
         return item
     }
 
+    static func camlValue(_ kp: AnimKeyPath, _ v: Double) -> Double {
+        switch kp {
+        case .positionY: return docH - v
+        case .rotationZ: return -v
+        default: return v
+        }
+    }
+
     private static func motionAnims(_ m: Motion, opacity: Double) -> [CAMLAnim] {
         guard m.isActive else { return [] }
         let k = m.sorted
