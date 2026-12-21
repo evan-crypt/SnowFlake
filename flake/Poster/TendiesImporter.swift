@@ -51,6 +51,7 @@ enum TendiesImporter {
 
         var project = WallpaperProject(name: name, background: .solid(.black), layers: [])
         var gotBackground = false
+        var bgIsColor = false
         var seen = Set<String>()
 
         for caml in camls {
@@ -69,17 +70,22 @@ enum TendiesImporter {
 
                 let docW = parser.docW, docH = parser.docH
                 let fullSize = node.w >= docW * 0.95 && node.h >= docH * 0.95
-                if case let .image(img) = node.kind, !gotBackground, fullSize, node.depth != .floating {
+                let still = node.anims.isEmpty && parser.states[node.id ?? ""] == nil
+                    && !node.chain.contains { parser.drifts[$0] != nil }
+                if case let .image(img) = node.kind, !gotBackground || bgIsColor, fullSize, still,
+                   node.depth != .floating {
                     project.background = .photo(imageID: ImageStore.shared.save(img))
                     gotBackground = true
+                    bgIsColor = false
                     continue
                 }
-                if case let .color(c) = node.kind, !gotBackground, fullSize {
+                if case let .color(c) = node.kind, !gotBackground, fullSize, still {
                     project.background = .solid(c)
                     gotBackground = true
+                    bgIsColor = true
                     continue
                 }
-                if let layer = makeLayer(node, docW: docW, docH: docH, depth: fileDepth ?? node.depth) {
+                if let layer = makeLayer(node, reader: parser, depth: fileDepth ?? node.depth) {
                     project.layers.append(layer)
                 }
             }
@@ -93,7 +99,8 @@ enum TendiesImporter {
         return project
     }
 
-    private static func makeLayer(_ n: CAMLReader.Node, docW: Double, docH: Double, depth: DepthPlane) -> Layer? {
+    private static func makeLayer(_ n: CAMLReader.Node, reader: CAMLReader, depth: DepthPlane) -> Layer? {
+        let docW = reader.docW, docH = reader.docH
         let k = docW / 1000
         let pos = CGPoint(x: n.cx / docW, y: n.cy / docH)
         var layer: Layer
@@ -123,13 +130,15 @@ enum TendiesImporter {
         layer.isHidden = n.hidden
         layer.blend = n.blend
         layer.depth = depth
+        applyStates(&layer, n, reader)
+        applyDrift(&layer, n, reader)
 
         for a in n.anims {
             guard let kp = AnimKeyPath(rawValue: a.keyPath), a.values.count >= 2 else { continue }
             var values = a.values
             if kp == .positionX { values = values.map { $0 + n.offsetX } }
-            if kp == .positionY { values = values.map { docH - ($0 + n.offsetY) } }
-            if kp == .rotationZ { values = values.map { -$0 } }
+            if kp == .positionY { values = values.map { reader.flipped ? $0 + n.offsetY : docH - ($0 + n.offsetY) } }
+            if kp == .rotationZ, !reader.flipped { values = values.map { -$0 } }
             let times = a.keyTimes.count == values.count
                 ? a.keyTimes
                 : values.indices.map { Double($0) / Double(values.count - 1) }
@@ -140,6 +149,55 @@ enum TendiesImporter {
                                                     timing: a.timing, timeOffset: a.timeOffset))
         }
         return layer
+    }
+
+    private static func applyStates(_ layer: inout Layer, _ n: CAMLReader.Node, _ r: CAMLReader) {
+        guard let id = n.id, let st = r.states[id] else { return }
+        let lock = st["Locked"] ?? [:], home = st["Unlock"] ?? [:]
+        func pos(_ d: [String: [Double]]) -> (Double, Double) {
+            var x = n.modelX, y = n.modelY
+            if let p = d["position"], p.count >= 2 { x = p[0]; y = p[1] }
+            if let v = d["position.x"]?.first { x = v }
+            if let v = d["position.y"]?.first { y = v }
+            let ay = n.offsetY + y
+            return ((n.offsetX + x) / r.docW, (r.flipped ? ay : r.docH - ay) / r.docH)
+        }
+        let (lx, ly) = pos(lock), (hx, hy) = pos(home)
+        layer.states.homeDX = hx - lx
+        layer.states.homeDY = hy - ly
+        func alpha(_ d: [String: [Double]]) -> Double {
+            if let h = d["hidden"]?.first, h != 0 { return 0 }
+            return d["opacity"]?.first ?? 1
+        }
+        if alpha(home) < 0.01 { layer.states.onHome = false }
+        if alpha(lock) < 0.01 { layer.states.onLock = false }
+        let lw = lock["bounds.size.width"]?.first ?? n.w
+        if let hw = home["bounds.size.width"]?.first, lw > 0, abs(hw / lw - 1) > 0.001 {
+            layer.states.homeScale = hw / lw
+        }
+        if let hr = home["transform.rotation.z"]?.first {
+            let lr = lock["transform.rotation.z"]?.first ?? 0
+            layer.states.homeRot = r.flipped ? hr - lr : -(hr - lr)
+        }
+    }
+
+    private static func applyDrift(_ layer: inout Layer, _ n: CAMLReader.Node, _ r: CAMLReader) {
+        guard let d = n.chain.reversed().compactMap({ r.drifts[$0] }).first else { return }
+        let a = d.anim
+        let pts = a.points
+        guard pts.count >= 2 else { return }
+        let times = a.keyTimes.count == pts.count
+            ? a.keyTimes
+            : pts.indices.map { Double($0) / Double(pts.count - 1) }
+        var m = Motion()
+        m.duration = max(0.05, a.duration)
+        m.loop = a.autoreverses ? .bounce : (a.repeats ? .loop : .once)
+        m.easing = a.timing
+        m.keys = zip(times, pts).map { t, p in
+            let dy = (p.y - d.originY) / r.docH
+            return MotionKey(t: t, dx: (p.x - d.originX) / r.docW, dy: r.flipped ? dy : -dy)
+        }
+        layer.motion = m
     }
 
     private static func loadPhoto(_ root: URL, name: String) -> WallpaperProject? {
@@ -197,6 +255,13 @@ final class CAMLReader: NSObject, XMLParserDelegate {
         var timeOffset: Double = 0
         var timing: AnimTimingFunction = .linear
         var images: [String] = []
+        var points: [CGPoint] = []
+    }
+
+    struct Drift {
+        var anim: Anim
+        var originX: Double
+        var originY: Double
     }
 
     struct Node {
@@ -212,6 +277,10 @@ final class CAMLReader: NSObject, XMLParserDelegate {
         var blend: BlendMode
         var depth: DepthPlane
         var anims: [Anim]
+        var id: String? = nil
+        var chain: [Int] = []
+        var modelX: Double = 0
+        var modelY: Double = 0
     }
 
     private struct Frame {
@@ -226,6 +295,10 @@ final class CAMLReader: NSObject, XMLParserDelegate {
         var anims: [Anim] = []
         var isText: Bool
         var start: Int
+        var uid: Int = 0
+        var chain: [Int] = []
+        var px: Double = 0
+        var py: Double = 0
     }
 
     private let parser: XMLParser
@@ -238,6 +311,12 @@ final class CAMLReader: NSObject, XMLParserDelegate {
     private(set) var nodes: [Node] = []
     private(set) var docW: Double = TendiesExporter.docW
     private(set) var docH: Double = TendiesExporter.docH
+    private(set) var flipped = false
+    private(set) var drifts: [Int: Drift] = [:]
+    private(set) var states: [String: [String: [String: [Double]]]] = [:]
+    private var nextUID = 0
+    private var stateName: String?
+    private var stateTarget: (String, String)?
 
     init(data: Data, base: URL) {
         parser = XMLParser(data: data)
@@ -279,6 +358,17 @@ final class CAMLReader: NSObject, XMLParserDelegate {
         case "real", "integer", "NSNumber":
             guard let v = a["value"].flatMap(Double.init) else { return }
             if inValues { anim?.values.append(v) } else if inKeyTimes { anim?.keyTimes.append(v) }
+        case "CGPoint":
+            let v = nums(a["value"])
+            if inValues, v.count >= 2 { anim?.points.append(CGPoint(x: v[0], y: v[1])) }
+        case "LKState":
+            stateName = a["name"]
+        case "LKStateSetValue":
+            if let t = a["targetId"], let k = a["keyPath"] { stateTarget = (t, k) }
+        case "value":
+            guard let st = stateName, let (t, k) = stateTarget else { return }
+            let v = nums(a["value"])
+            if !v.isEmpty { states[t, default: [:]][st, default: [:]][k] = v }
         default: break
         }
     }
@@ -286,6 +376,8 @@ final class CAMLReader: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser, didEndElement el: String, namespaceURI: String?, qualifiedName: String?) {
         switch el {
         case "values": inValues = false
+        case "LKState": stateName = nil
+        case "LKStateSetValue": stateTarget = nil
         case "keyTimes": inKeyTimes = false
         case "animation":
             endAnim()
@@ -306,6 +398,8 @@ final class CAMLReader: NSObject, XMLParserDelegate {
         an.repeats = rc == "inf" || rc == "infinity" || (Double(rc) ?? 1) > 1000
             || rd == "inf" || rd == "infinity" || (Double(rd) ?? 0) > 10000
         an.timeOffset = Double(a["timeOffset"] ?? "") ?? 0
+        let speed = Double(a["speed"] ?? "") ?? 1
+        if speed > 0.001 { an.duration /= speed; an.timeOffset /= speed }
         an.timing = timing(a["timingFunction"])
         if let from = a["fromValue"].flatMap(Double.init), let to = a["toValue"].flatMap(Double.init) {
             an.values = [from, to]
@@ -358,6 +452,7 @@ final class CAMLReader: NSObject, XMLParserDelegate {
         if stack.isEmpty, w > 0, h > 0 {
             docW = w
             docH = h
+            flipped = a["geometryFlipped"] == "1"
         }
 
         let name = (a["name"] ?? "").lowercased()
@@ -369,16 +464,22 @@ final class CAMLReader: NSObject, XMLParserDelegate {
         let op = Double(a["opacity"] ?? "") ?? 1
         let hidden = a["hidden"] == "1" || a["hidden"] == "true"
 
+        nextUID += 1
         stack.append(Frame(attrs: a, originX: ox, originY: oy, cx: cx, cy: cy, w: w, h: h,
                            opacity: (parent?.opacity ?? 1) * op,
                            hidden: (parent?.hidden ?? false) || hidden,
-                           depth: depth, isText: tag == "CATextLayer", start: nodes.count))
+                           depth: depth, isText: tag == "CATextLayer", start: nodes.count,
+                           uid: nextUID, chain: (parent.map { $0.chain + [$0.uid] }) ?? [],
+                           px: px, py: py))
     }
 
     private func popLayer() {
         guard let f = stack.popLast() else { return }
         let a = f.attrs
         var anims = f.anims
+        if let i = anims.firstIndex(where: { $0.keyPath == "position" && $0.points.count >= 2 }) {
+            drifts[f.uid] = Drift(anim: anims.remove(at: i), originX: f.px, originY: f.py)
+        }
         var kind: Kind? = frames(&anims)
         if kind == nil, let src = f.src, let img = image(src) {
             kind = .image(img)
@@ -390,11 +491,12 @@ final class CAMLReader: NSObject, XMLParserDelegate {
         }
         guard let kind else { return }
         let node = Node(kind: kind, name: a["name"], src: f.src ?? kind.tag,
-                        cx: f.cx, cy: docH - f.cy, w: f.w, h: f.h,
+                        cx: f.cx, cy: flipped ? f.cy : docH - f.cy, w: f.w, h: f.h,
                         offsetX: f.originX, offsetY: f.originY,
-                        rotation: -rotation(a), opacity: f.opacity,
+                        rotation: flipped ? rotation(a) : -rotation(a), opacity: f.opacity,
                         corner: Double(a["cornerRadius"] ?? "") ?? 0,
-                        hidden: f.hidden, blend: f.blend, depth: f.depth, anims: anims)
+                        hidden: f.hidden, blend: f.blend, depth: f.depth, anims: anims,
+                        id: a["id"], chain: f.chain + [f.uid], modelX: f.px, modelY: f.py)
         nodes.insert(node, at: min(f.start, nodes.count))
     }
 

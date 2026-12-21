@@ -335,21 +335,25 @@ struct StateBehavior: Codable, Hashable {
     var onHome: Bool = true
     var move: HomeMove = .none
     var homeScale: Double = 1
+    var homeDX: Double = 0
+    var homeDY: Double = 0
+    var homeRot: Double = 0
 
-    var isDefault: Bool { onLock && onHome && move == .none && homeScale == 1 }
+    var isDefault: Bool {
+        onLock && onHome && move == .none && homeScale == 1 && homeDX == 0 && homeDY == 0 && homeRot == 0
+    }
 
     func positions(base: CGPoint) -> (lock: CGPoint, home: CGPoint) {
         let o = move.offset
+        let custom = CGPoint(x: base.x + homeDX, y: base.y + homeDY)
         if move.isEnter {
-
-            return (CGPoint(x: base.x + o.dx, y: base.y + o.dy), base)
+            return (CGPoint(x: base.x + o.dx, y: base.y + o.dy), custom)
         } else {
-
-            return (base, CGPoint(x: base.x + o.dx, y: base.y + o.dy))
+            return (base, CGPoint(x: custom.x + o.dx, y: custom.y + o.dy))
         }
     }
 
-    enum CodingKeys: String, CodingKey { case onLock, onHome, move, homeScale }
+    enum CodingKeys: String, CodingKey { case onLock, onHome, move, homeScale, homeDX, homeDY, homeRot }
     init() {}
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -357,6 +361,9 @@ struct StateBehavior: Codable, Hashable {
         onHome = try c.decodeIfPresent(Bool.self, forKey: .onHome) ?? true
         move = try c.decodeIfPresent(HomeMove.self, forKey: .move) ?? .none
         homeScale = try c.decodeIfPresent(Double.self, forKey: .homeScale) ?? 1
+        homeDX = try c.decodeIfPresent(Double.self, forKey: .homeDX) ?? 0
+        homeDY = try c.decodeIfPresent(Double.self, forKey: .homeDY) ?? 0
+        homeRot = try c.decodeIfPresent(Double.self, forKey: .homeRot) ?? 0
     }
 }
 
@@ -379,6 +386,7 @@ struct Layer: Identifiable, Codable, Hashable {
     var adjust: Adjust = Adjust()
     var locked: Bool = false
     var flipX: Bool = false
+    var motion: Motion = Motion()
 
     var symbolName: String {
         switch content {
@@ -393,7 +401,7 @@ struct Layer: Identifiable, Codable, Hashable {
     enum CodingKeys: String, CodingKey {
         case id, name, content, position, scale, rotation, opacity, isHidden
         case blend, depth, spin, states, animations
-        case shadow, adjust, locked, flipX
+        case shadow, adjust, locked, flipX, motion
     }
 
     init(id: UUID = UUID(), name: String, content: LayerContent,
@@ -428,6 +436,7 @@ struct Layer: Identifiable, Codable, Hashable {
         adjust = try c.decodeIfPresent(Adjust.self, forKey: .adjust) ?? Adjust()
         locked = try c.decodeIfPresent(Bool.self, forKey: .locked) ?? false
         flipX = try c.decodeIfPresent(Bool.self, forKey: .flipX) ?? false
+        motion = try c.decodeIfPresent(Motion.self, forKey: .motion) ?? Motion()
     }
 }
 
@@ -724,12 +733,13 @@ struct WallpaperProject: Identifiable, Codable, Hashable {
     var bgAdjust: Adjust = Adjust()
     var vignette: Double = 0
     var grain: Double = 0
+    var homeBackground: BackgroundStyle? = nil
     var createdAt = Date()
     var modifiedAt = Date()
 
     enum CodingKeys: String, CodingKey {
         case id, name, background, layers, device, clock, role, particles, reveal, createdAt, modifiedAt
-        case bgAdjust, vignette, grain
+        case bgAdjust, vignette, grain, homeBackground
     }
 
     init(id: UUID = UUID(), name: String = "Untitled",
@@ -760,6 +770,7 @@ struct WallpaperProject: Identifiable, Codable, Hashable {
         bgAdjust = try c.decodeIfPresent(Adjust.self, forKey: .bgAdjust) ?? Adjust()
         vignette = try c.decodeIfPresent(Double.self, forKey: .vignette) ?? 0
         grain = try c.decodeIfPresent(Double.self, forKey: .grain) ?? 0
+        homeBackground = try c.decodeIfPresent(BackgroundStyle.self, forKey: .homeBackground)
     }
 
     var imageIDs: Set<UUID> {
@@ -772,6 +783,7 @@ struct WallpaperProject: Identifiable, Codable, Hashable {
             }
         }
         if case let .photo(id) = background { ids.insert(id) }
+        if case let .photo(id)? = homeBackground { ids.insert(id) }
         return ids
     }
 

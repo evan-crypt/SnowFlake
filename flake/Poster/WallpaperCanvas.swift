@@ -10,12 +10,15 @@ struct WallpaperCanvas: View {
     var playAnims: Bool = false
     var showClock: Bool = false
     var onSize: ((UUID, CGSize) -> Void)? = nil
+    var motionClock: Double? = nil
+    var epoch: Double = 0
 
     private var k: CGFloat { size.width / 1000 }
 
     private var needsClock: Bool {
         animated && project.layers.contains {
-            !$0.isHidden && ($0.spin.enabled || $0.isMoving || (playAnims && !$0.animations.isEmpty))
+            !$0.isHidden && ($0.spin.enabled || $0.isMoving
+                || (playAnims && motionClock == nil && (!$0.animations.isEmpty || $0.motion.isActive)))
         }
     }
 
@@ -46,16 +49,18 @@ struct WallpaperCanvas: View {
     private func placed(_ layer: Layer, _ t: TimeInterval) -> some View {
         let st = stateEffect(layer)
         let an = animEffect(layer, t)
-        let x = an.x ?? (layer.position.x + st.dx)
-        let y = an.y ?? (layer.position.y + st.dy)
-        let rot = an.rot ?? (layer.rotation + spinAngle(layer, t))
+        let mo = motionPose(layer, t)
+        let x = (an.x ?? (layer.position.x + st.dx)) + CGFloat(mo.dx)
+        let y = (an.y ?? (layer.position.y + st.dy)) + CGFloat(mo.dy)
+        let rot = (an.rot ?? (layer.rotation + st.rot + spinAngle(layer, t))) + mo.rot
+        let ms = CGFloat(mo.scale)
         return LayerBody(layer: layer, k: k, time: animated ? t : 0)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { s in
                 onSize?(layer.id, s)
             }
-            .scaleEffect(x: CGFloat(layer.scale) * st.scale * an.sx, y: CGFloat(layer.scale) * st.scale * an.sy)
+            .scaleEffect(x: CGFloat(layer.scale) * st.scale * an.sx * ms, y: CGFloat(layer.scale) * st.scale * an.sy * ms)
             .rotationEffect(.radians(rot))
-            .opacity(layer.opacity * st.opacity * an.opacity)
+            .opacity(layer.opacity * st.opacity * an.opacity * min(max(mo.alpha, 0), 1))
             .blendMode(layer.blend.swiftUI)
             .position(x: x * size.width, y: y * size.height)
     }
@@ -91,8 +96,18 @@ struct WallpaperCanvas: View {
         return r
     }
 
-    private func stateEffect(_ layer: Layer) -> (dx: CGFloat, dy: CGFloat, opacity: Double, scale: CGFloat) {
-        guard let p = stateProgress else { return (0, 0, 1, 1) }
+    private func motionPose(_ layer: Layer, _ t: TimeInterval) -> MotionKey {
+        let m = layer.motion
+        if let c = motionClock {
+            guard !m.keys.isEmpty else { return .at(0) }
+            return m.pose(at: min(max(c / max(0.05, m.duration), 0), 1))
+        }
+        guard m.isActive, animated, playAnims else { return .at(0) }
+        return m.pose(at: m.progress(at: t - epoch))
+    }
+
+    private func stateEffect(_ layer: Layer) -> (dx: CGFloat, dy: CGFloat, opacity: Double, scale: CGFloat, rot: Double) {
+        guard let p = stateProgress else { return (0, 0, 1, 1, 0) }
         let s = layer.states
         let (lockP, homeP) = s.positions(base: layer.position)
         let curX = lockP.x + (homeP.x - lockP.x) * p
@@ -101,13 +116,19 @@ struct WallpaperCanvas: View {
         let homeO = s.onHome ? 1.0 : 0.0
         let opacity = lockO + (homeO - lockO) * p
         let scale = 1 + (s.homeScale - 1) * p
-        return (CGFloat(curX - layer.position.x), CGFloat(curY - layer.position.y), opacity, CGFloat(scale))
+        return (CGFloat(curX - layer.position.x), CGFloat(curY - layer.position.y), opacity, CGFloat(scale),
+                s.homeRot * p)
     }
 
     private var background: some View {
         let a = project.bgAdjust
         return ZStack {
-            backgroundFill
+            ZStack {
+                backgroundFill(project.background)
+                if let home = project.homeBackground, let p = stateProgress, p > 0 {
+                    backgroundFill(home).opacity(min(1, p))
+                }
+            }
                 .brightness(a.brightness)
                 .contrast(a.contrast)
                 .saturation(a.saturation)
@@ -129,8 +150,8 @@ struct WallpaperCanvas: View {
     }
 
     @ViewBuilder
-    private var backgroundFill: some View {
-        switch project.background {
+    private func backgroundFill(_ style: BackgroundStyle) -> some View {
+        switch style {
         case let .solid(color):
             color.color
         case let .gradient(spec):

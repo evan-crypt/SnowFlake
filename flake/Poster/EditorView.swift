@@ -27,11 +27,14 @@ struct EditorView: View {
     @State private var scaleStart: Double?
     @State private var rotationStart: Double?
     @State private var rotationSnap = false
+    @State private var playhead: Double = 0
+    @State private var epoch: Double = 0
 
     enum Panel: String, CaseIterable, Identifiable {
         case layers = "Layers"
         case background = "Canvas"
         case inspect = "Layer"
+        case motion = "Motion"
         case add = "Add"
         var id: String { rawValue }
         var icon: String {
@@ -39,6 +42,7 @@ struct EditorView: View {
             case .layers: return "square.3.layers.3d"
             case .background: return "paintpalette"
             case .inspect: return "slider.horizontal.3"
+            case .motion: return "film"
             case .add: return "plus"
             }
         }
@@ -77,6 +81,7 @@ struct EditorView: View {
                 .presentationDetents([.medium, .large])
         }
         .onChange(of: editor.project) { _, _ in scheduleSave() }
+        .onChange(of: playAnims) { _, on in if on { epoch = Date().timeIntervalSinceReferenceDate } }
         .toast($toast)
         .preferredColorScheme(.dark)
     }
@@ -157,7 +162,9 @@ struct EditorView: View {
                             onSize: interactive ? { id, s in
                                 let unit = CGSize(width: s.width / size.width, height: s.height / size.height)
                                 if sizes[id] != unit { sizes[id] = unit }
-                            } : nil)
+                            } : nil,
+                            motionClock: scrubbing ? playhead : nil,
+                            epoch: epoch)
             if home && showClock {
                 HomeOverlay(size: size).transition(.opacity)
             }
@@ -174,6 +181,17 @@ struct EditorView: View {
             screen(canvasSize, home: stateView == 1, interactive: true)
 
             guides(canvasSize)
+
+            if let note = editNote {
+                Text(note)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(.black.opacity(0.55), in: Capsule())
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, 10)
+                    .allowsHitTesting(false)
+            }
 
             if let sel = editor.selectedLayer, isShown(sel), !playAnims {
                 selectionBox(for: sel, canvasSize: canvasSize)
@@ -230,15 +248,48 @@ struct EditorView: View {
         .allowsHitTesting(false)
     }
 
+    private enum Target { case base, home, motion }
+
+    private var scrubbing: Bool { panel == .motion && !playAnims }
+
+    private var target: Target {
+        if scrubbing && editor.selectedLayer != nil { return .motion }
+        return stateView == 1 ? .home : .base
+    }
+
+    private var editNote: String? {
+        switch target {
+        case .motion: return "Editing keyframe at \(String(format: "%.1f", playhead)) s"
+        case .home: return "Editing the Home Screen layout"
+        case .base: return nil
+        }
+    }
+
+    private func pose(_ layer: Layer) -> MotionKey {
+        guard scrubbing, !layer.motion.keys.isEmpty else { return .at(0) }
+        return layer.motion.pose(at: min(max(playhead / max(0.05, layer.motion.duration), 0), 1))
+    }
+
     private func unitSize(_ layer: Layer) -> CGSize {
         let s = sizes[layer.id] ?? CGSize(width: 0.3, height: 0.15)
-        let m = stateView == 1 ? layer.states.homeScale : 1
+        let m = (stateView == 1 ? layer.states.homeScale : 1) * pose(layer).scale
         return CGSize(width: s.width * layer.scale * m, height: s.height * layer.scale * m)
     }
 
     private func shownPosition(_ layer: Layer) -> CGPoint {
         let p = layer.states.positions(base: layer.position)
-        return stateView == 1 ? p.home : p.lock
+        let k = pose(layer)
+        let b = stateView == 1 ? p.home : p.lock
+        return CGPoint(x: b.x + k.dx, y: b.y + k.dy)
+    }
+
+    private func shownRotation(_ layer: Layer) -> Double {
+        layer.rotation + (stateView == 1 ? layer.states.homeRot : 0) + pose(layer).rot
+    }
+
+    private var keyProgress: Double {
+        guard let m = editor.selectedLayer?.motion else { return 0 }
+        return min(max(playhead / max(0.05, m.duration), 0), 1)
     }
 
     private func isShown(_ layer: Layer) -> Bool {
@@ -267,7 +318,7 @@ struct EditorView: View {
             }
         }
         .frame(width: w, height: h)
-        .rotationEffect(.radians(layer.rotation))
+        .rotationEffect(.radians(shownRotation(layer)))
         .position(center)
         .allowsHitTesting(false)
     }
@@ -282,7 +333,8 @@ struct EditorView: View {
             let pos = shownPosition(layer)
             let dx = Double(p.x - pos.x)
             let dy = Double(p.y - pos.y) / Double(aspect)
-            let c = cos(-layer.rotation), s = sin(-layer.rotation)
+            let r = shownRotation(layer)
+            let c = cos(-r), s = sin(-r)
             let rx = dx * c - dy * s
             let ry = (dx * s + dy * c) * Double(aspect)
             let hw = max(Double(u.width) / 2, 0.04), hh = max(Double(u.height) / 2, 0.025)
@@ -294,7 +346,7 @@ struct EditorView: View {
     private func tapSelect(at location: CGPoint, canvasSize: CGSize) {
         if let layer = hit(location, canvasSize: canvasSize, includeLocked: true) {
             editor.selectedLayerID = layer.id
-            if panel != .inspect { panel = .inspect }
+            if panel != .inspect && panel != .motion { panel = .inspect }
         } else {
             editor.selectedLayerID = nil
         }
@@ -308,10 +360,29 @@ struct EditorView: View {
                         editor.selectedLayerID = layer.id
                     }
                     guard let sel = editor.selectedLayer, !sel.locked else { return }
-                    dragStart = sel.position
+                    switch target {
+                    case .base: dragStart = sel.position
+                    case .home: dragStart = CGPoint(x: sel.states.homeDX, y: sel.states.homeDY)
+                    case .motion:
+                        let k = pose(sel)
+                        dragStart = CGPoint(x: k.dx, y: k.dy)
+                    }
                     editor.checkpoint()
                 }
                 guard let start = dragStart else { return }
+                let tx = value.translation.width / canvasSize.width
+                let ty = value.translation.height / canvasSize.height
+                if target == .home {
+                    editor.updateSelected { $0.states.homeDX = start.x + tx; $0.states.homeDY = start.y + ty }
+                    return
+                }
+                if target == .motion {
+                    let p = keyProgress
+                    editor.updateSelected { l in
+                        l.motion.upsert(at: p) { $0.dx = start.x + tx; $0.dy = start.y + ty }
+                    }
+                    return
+                }
                 var x = min(max(start.x + value.translation.width / canvasSize.width, -0.2), 1.2)
                 var y = min(max(start.y + value.translation.height / canvasSize.height, -0.2), 1.2)
                 let snapX = abs(x - 0.5) < 0.012
@@ -337,11 +408,22 @@ struct EditorView: View {
             .onChanged { value in
                 guard let sel = editor.selectedLayer, !sel.locked else { return }
                 if scaleStart == nil {
-                    scaleStart = sel.scale
+                    switch target {
+                    case .base: scaleStart = sel.scale
+                    case .home: scaleStart = sel.states.homeScale
+                    case .motion: scaleStart = pose(sel).scale
+                    }
                     editor.checkpoint()
                 }
                 guard let start = scaleStart else { return }
-                editor.updateSelected { $0.scale = min(max(start * value.magnification, 0.05), 10) }
+                let v = min(max(start * value.magnification, 0.05), 10)
+                switch target {
+                case .base: editor.updateSelected { $0.scale = v }
+                case .home: editor.updateSelected { $0.states.homeScale = v }
+                case .motion:
+                    let p = keyProgress
+                    editor.updateSelected { l in l.motion.upsert(at: p) { $0.scale = v } }
+                }
             }
             .onEnded { _ in scaleStart = nil }
     }
@@ -351,7 +433,11 @@ struct EditorView: View {
             .onChanged { value in
                 guard let sel = editor.selectedLayer, !sel.locked else { return }
                 if rotationStart == nil {
-                    rotationStart = sel.rotation
+                    switch target {
+                    case .base: rotationStart = sel.rotation
+                    case .home: rotationStart = sel.states.homeRot
+                    case .motion: rotationStart = pose(sel).rot
+                    }
                     editor.checkpoint()
                 }
                 guard let start = rotationStart else { return }
@@ -364,7 +450,13 @@ struct EditorView: View {
                     rotationSnap = snapped
                     if snapped { Haptics.soft() }
                 }
-                editor.updateSelected { $0.rotation = r }
+                switch target {
+                case .base: editor.updateSelected { $0.rotation = r }
+                case .home: editor.updateSelected { $0.states.homeRot = r }
+                case .motion:
+                    let p = keyProgress
+                    editor.updateSelected { l in l.motion.upsert(at: p) { $0.rot = r } }
+                }
             }
             .onEnded { _ in rotationStart = nil; rotationSnap = false }
     }
@@ -418,6 +510,7 @@ struct EditorView: View {
             case .layers: LayerListPanel(editor: editor) { panel = .inspect }
             case .background: BackgroundPanel(editor: editor)
             case .inspect: InspectorPanel(editor: editor)
+            case .motion: MotionPanel(editor: editor, playhead: $playhead, playing: $playAnims)
             case .add: LayerListPanel(editor: editor) { panel = .inspect }
             }
         }

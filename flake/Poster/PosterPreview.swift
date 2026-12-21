@@ -9,6 +9,7 @@ struct PosterPreview: View {
     @State private var dragStart: Double?
     @State private var revealT: Double = 1
     @State private var now = Date()
+    @State private var epoch = Date().timeIntervalSinceReferenceDate
 
     private let clockTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -41,7 +42,7 @@ struct PosterPreview: View {
         if h < size.height { h = size.height; w = h * aspect }
         return WallpaperCanvas(project: project, size: CGSize(width: w, height: h),
                                animated: true, stateProgress: progress, playAnims: true,
-                               showClock: progress < 0.25)
+                               showClock: progress < 0.25, epoch: epoch)
             .frame(width: w, height: h)
             .scaleEffect(1 + 0.03 * progress + revealScale)
             .offset(revealOffset)
@@ -114,6 +115,7 @@ struct PosterPreview: View {
     }
 
     private func playReveal() {
+        epoch = Date().timeIntervalSinceReferenceDate
         guard project.reveal.anim != .none else { revealT = 1; return }
         revealT = 0
         withAnimation(.easeOut(duration: project.reveal.duration)) { revealT = 1 }

@@ -265,8 +265,17 @@ struct InspectorPanel: View {
             }.tint(Theme.accent)
             SliderRow(title: "Scale on Home Screen", value: bind({ $0.states.homeScale }, { $0.states.homeScale = $1 }, 1),
                       range: 0.2...2.5, format: "%.2fx") { editor.checkpoint() }
-            Text("Preview the transition from the menu, then swipe up.")
+            Text("Switch the editor to Home Screen and drag, pinch or rotate this layer to give it its own Home Screen spot.")
                 .font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+            if let l = sel, l.states.homeDX != 0 || l.states.homeDY != 0 || l.states.homeRot != 0 {
+                Button("Reset Home Screen spot") {
+                    editor.checkpoint()
+                    editor.updateSelected { $0.states.homeDX = 0; $0.states.homeDY = 0; $0.states.homeRot = 0 }
+                    Haptics.tap()
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .tint(Theme.accent)
+            }
         }
     }
 

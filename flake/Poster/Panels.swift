@@ -244,6 +244,7 @@ struct GradientSwatches: View {
 struct BackgroundPanel: View {
     @Bindable var editor: EditorState
     @State private var photoItem: PhotosPickerItem?
+    @State private var homeItem: PhotosPickerItem?
 
     private enum Kind: Int { case color, gradient, photo }
 
@@ -288,6 +289,8 @@ struct BackgroundPanel: View {
                     }
                 }
 
+                homeSection
+
                 SectionCardPublic(title: "Adjust") {
                     SliderRow(title: "Blur", value: $editor.project.bgAdjust.blur, range: 0...60, format: "%.0f") { editor.checkpoint() }
                     SliderRow(title: "Brightness", value: $editor.project.bgAdjust.brightness, range: -0.5...0.5) { editor.checkpoint() }
@@ -314,6 +317,51 @@ struct BackgroundPanel: View {
             .padding(14)
         }
         .onChange(of: photoItem) { _, item in loadPhoto(item) }
+        .onChange(of: homeItem) { _, item in loadPhoto(item, home: true) }
+    }
+
+    private var homeSection: some View {
+        SectionCardPublic(title: "Home Screen") {
+            Toggle(isOn: Binding(
+                get: { editor.project.homeBackground != nil },
+                set: { on in
+                    editor.checkpoint()
+                    editor.project.homeBackground = on ? editor.project.background : nil
+                })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Different background").font(.system(size: 14, weight: .medium))
+                    Text("Fades to this one when you unlock. Switch the editor to Home Screen to see it.")
+                        .font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+                }
+            }
+            .tint(Theme.accent)
+            if let home = editor.project.homeBackground {
+                switch home {
+                case let .solid(c):
+                    ColorPicker("Color", selection: Binding(
+                        get: { c.color },
+                        set: { editor.project.homeBackground = .solid(RGBAColor($0)) }))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                case let .gradient(g):
+                    GradientEditor(spec: Binding(
+                        get: { g },
+                        set: { editor.project.homeBackground = .gradient($0) })) { editor.checkpoint() }
+                case .photo:
+                    EmptyView()
+                }
+                GradientSwatches(selected: nil) { p in
+                    editor.checkpoint(); editor.project.homeBackground = .gradient(p)
+                }
+                PhotosPicker(selection: $homeItem, matching: .images) {
+                    Label("Home Screen photo", systemImage: "photo.badge.plus")
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(maxWidth: .infinity, minHeight: 42)
+                        .background(Theme.surfaceHigh, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .foregroundStyle(Theme.textPrimary)
+                }
+            }
+        }
     }
 
     private func photoButton(_ title: String) -> some View {
@@ -344,7 +392,7 @@ struct BackgroundPanel: View {
         }
     }
 
-    private func loadPhoto(_ item: PhotosPickerItem?) {
+    private func loadPhoto(_ item: PhotosPickerItem?, home: Bool = false) {
         guard let item else { return }
         Task {
             if let data = try? await item.loadTransferable(type: Data.self),
@@ -352,8 +400,13 @@ struct BackgroundPanel: View {
                 await MainActor.run {
                     let id = ImageStore.shared.save(img)
                     editor.checkpoint()
-                    editor.project.background = .photo(imageID: id)
-                    photoItem = nil
+                    if home {
+                        editor.project.homeBackground = .photo(imageID: id)
+                        homeItem = nil
+                    } else {
+                        editor.project.background = .photo(imageID: id)
+                        photoItem = nil
+                    }
                 }
             }
         }

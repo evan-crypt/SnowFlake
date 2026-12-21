@@ -19,7 +19,7 @@ enum TendiesExporter {
     static let docH: Double = 844
     static let assetScale: CGFloat = 3
     static let screenClass = "390w-844h@3x~iphone"
-    static let baseName = "7400.Custom"
+    static let baseName = "7400.WWDC_2022"
     static let identifier = "7400"
 
     private enum F {
@@ -86,79 +86,100 @@ enum TendiesExporter {
         try json.write(to: dir.appendingPathComponent("project.json"))
     }
 
+    private static func caName(_ kind: String) -> String {
+        "\(baseName)_\(kind)-\(screenClass).ca"
+    }
+
     @MainActor
     private static func buildWallpaper(_ project: WallpaperProject, into dir: URL) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
 
         let wallpaperPlist: [String: Any] = [
-            "appearanceAware": false,
             "assets": ["lockAndHome": ["default": [
-                "assetFileName": "wallpaper.ca",
-                "identifier": 7920,
-                "name": "Lavender",
-                "type": "ParameterizedCA",
+                "backgroundAnimationFileName": caName("Background"),
+                "floatingAnimationFileNameKey": caName("Floating"),
+                "foregroundAnimationFileName": caName("Foreground"),
+                "identifier": 7400,
+                "name": "WWDC 2022",
+                "type": "LayeredAnimation",
             ]]],
-            "contentVersion": 1.07,
-            "family": "Marble",
-            "identifier": 7920,
-            "logicalScreenClass": "any",
-            "name": "Lavender",
-            "preferredProminentColor": ["default": "#FFFFFF"],
-            "preferredTitleColor": ["#FFFFFF02"],
-            "productTypes": ["iPhone18,3"],
-            "version": 6,
-            "wantsDeviceMotion": true,
+            "appearanceAware": false,
+            "family": "WWDC22",
+            "identifier": 7400,
+            "logicalScreenClass": screenClass,
+            "name": "WWDC 2022",
+            "version": 1,
         ]
         let data = try PropertyListSerialization.data(fromPropertyList: wallpaperPlist, format: .binary, options: 0)
         try data.write(to: dir.appendingPathComponent("Wallpaper.plist"))
 
-        let caDir = dir.appendingPathComponent("wallpaper.ca", isDirectory: true)
-        let assets = caDir.appendingPathComponent("assets", isDirectory: true)
-        try fm.createDirectory(at: assets, withIntermediateDirectories: true)
+        let planes: [DepthPlane] = [.background, .floating, .foreground]
+        var assets: [DepthPlane: URL] = [:]
+        var items: [DepthPlane: [CAMLItem]] = [:]
+        for p in planes {
+            let ca = dir.appendingPathComponent(caName(caKind(p)), isDirectory: true)
+            let a = ca.appendingPathComponent("assets", isDirectory: true)
+            try fm.createDirectory(at: a, withIntermediateDirectories: true)
+            assets[p] = a
+            items[p] = []
+        }
+        let bgAssets = assets[.background] ?? dir
 
-        var backgroundItems: [CAMLItem] = []
-        var floatingItems: [CAMLItem] = []
-        var properties: [WallpaperProperty] = []
-        var index = 0
-
-        if let png = renderBackground(project).pngData() {
-            let file = "background.png"
-            try png.write(to: assets.appendingPathComponent(file))
-            backgroundItems.append(CAMLItem(id: "bgimg", name: "BG", assetFile: file,
-                                            boundsW: docW, boundsH: docH,
-                                            centerX: docW / 2, centerY: docH / 2,
-                                            rotationZ: 0, opacity: 1, blend: .normal))
+        if let jpg = renderBackground(project, project.background).jpegData(compressionQuality: 0.92) {
+            try jpg.write(to: bgAssets.appendingPathComponent("background.jpg"))
+            items[.background]?.append(CAMLItem(id: "bgimg", name: "Background", assetFile: "background.jpg",
+                                                boundsW: docW, boundsH: docH, centerX: docW / 2, centerY: docH / 2,
+                                                rotationZ: 0, opacity: 1, blend: .normal))
+        }
+        if let home = project.homeBackground,
+           let jpg = renderBackground(project, home).jpegData(compressionQuality: 0.92) {
+            try jpg.write(to: bgAssets.appendingPathComponent("background_home.jpg"))
+            var it = CAMLItem(id: "bghome", name: "Home Background", assetFile: "background_home.jpg",
+                              boundsW: docW, boundsH: docH, centerX: docW / 2, centerY: docH / 2,
+                              rotationZ: 0, opacity: 0, blend: .normal)
+            var pose = it.lock
+            pose.opacity = 1
+            it.home = pose
+            items[.background]?.append(it)
         }
 
-        let visible = project.layers.filter { !$0.isHidden }
-        for layer in visible {
-
-            let toFloating = layer.depth != .background
-            let view = toFloating ? "Floating" : "Background"
-            if let item = try makeLayerItem(layer, index: index, view: view, assets: assets,
-                                            reveal: project.reveal, properties: &properties) {
-                if toFloating { floatingItems.append(item) } else { backgroundItems.append(item) }
+        for (index, layer) in project.layers.enumerated() where !layer.isHidden {
+            let plane = layer.depth
+            if let item = try makeLayerItem(layer, index: index, assets: assets[plane] ?? bgAssets,
+                                            reveal: project.reveal, floating: plane != .background) {
+                items[plane]?.append(item)
             }
-            index += 1
         }
 
         let (particleItems, particleSprites) = particleContent(project.particles)
-        for (file, image) in particleSprites {
-            if let png = image.pngData() { try png.write(to: assets.appendingPathComponent(file)) }
+        if let a = assets[.floating] {
+            for (file, image) in particleSprites {
+                if let png = image.pngData() { try png.write(to: a.appendingPathComponent(file)) }
+            }
         }
-        floatingItems.append(contentsOf: particleItems)
+        items[.floating]?.append(contentsOf: particleItems)
 
-        try CAML.assetManifest.write(to: caDir.appendingPathComponent("assetManifest.caml"), atomically: true, encoding: .utf8)
-        try CAML.indexXMLMinimal.write(to: caDir.appendingPathComponent("index.xml"), atomically: true, encoding: .utf8)
-        try CAML.parameterizedMain(docW: docW, docH: docH, background: backgroundItems,
-                                   floating: floatingItems, properties: properties)
-            .write(to: caDir.appendingPathComponent("main.caml"), atomically: true, encoding: .utf8)
+        for p in planes {
+            let ca = dir.appendingPathComponent(caName(caKind(p)), isDirectory: true)
+            try CAML.assetManifest.write(to: ca.appendingPathComponent("assetManifest.caml"), atomically: true, encoding: .utf8)
+            try CAML.indexXML(docW: docW, docH: docH).write(to: ca.appendingPathComponent("index.xml"), atomically: true, encoding: .utf8)
+            try CAML.layeredMain(docW: docW, docH: docH, items: items[p] ?? [], opaque: p == .background)
+                .write(to: ca.appendingPathComponent("main.caml"), atomically: true, encoding: .utf8)
+        }
+    }
+
+    private static func caKind(_ p: DepthPlane) -> String {
+        switch p {
+        case .background: return "Background"
+        case .floating: return "Floating"
+        case .foreground: return "Foreground"
+        }
     }
 
     @MainActor
-    private static func makeLayerItem(_ layer: Layer, index: Int, view: String, assets: URL,
-                                      reveal: RevealConfig, properties: inout [WallpaperProperty]) throws -> CAMLItem? {
+    private static func makeLayerItem(_ layer: Layer, index: Int, assets: URL,
+                                      reveal: RevealConfig, floating: Bool) throws -> CAMLItem? {
         let solid = isSolid(layer)
         guard let (img, ptSize, rs) = renderLayer(layer, opaque: solid),
               let data = encode(img, solid) else { return nil }
@@ -167,11 +188,9 @@ enum TendiesExporter {
         try data.write(to: assets.appendingPathComponent(file))
         let w = ptSize.width * layer.scale
         let h = ptSize.height * layer.scale
-        let name = "\(layer.name) \(index)"
         let s = layer.states
 
         let (lockN, homeN) = s.positions(base: layer.position)
-
         let lockX = lockN.x * docW, lockY = (1.0 - lockN.y) * docH
         let homeX = homeN.x * docW, homeY = (1.0 - homeN.y) * docH
         let lockO = s.onLock ? layer.opacity : 0
@@ -179,9 +198,8 @@ enum TendiesExporter {
 
         var anims: [CAMLAnim] = []
         if case let .media(m) = layer.content, m.frames.count > 1 {
-            var files: [String] = []
-            for i in m.frames.indices {
-                if i == 0 { files.append(file); continue }
+            var files: [String] = [file]
+            for i in m.frames.indices.dropFirst() {
                 guard let (fi, _, _) = renderLayer(layer, frame: i, scale: rs, opaque: solid),
                       let d = encode(fi, solid) else { continue }
                 let f = "layer_\(index)_f\(i).\(ext)"
@@ -189,17 +207,20 @@ enum TendiesExporter {
                 files.append(f)
             }
             if files.count > 1 {
-                let dur = Double(files.count) / m.rate
-                anims.append(.frames(files, duration: dur, autoreverses: m.bounce))
+                anims.append(.frames(files, duration: Double(files.count) / m.rate, autoreverses: m.bounce))
             }
         }
         if layer.spin.enabled {
             let end = (layer.spin.clockwise ? 1.0 : -1.0) * layer.spin.turns * 2 * .pi
-            anims.append(CAMLAnim(keyPath: "transform.rotation.z", values: [-layer.rotation, -(layer.rotation + end)],
-                                  duration: layer.spin.duration, repeatForever: true))
+            var a = CAMLAnim(keyPath: "transform.rotation.z", values: [0, -end],
+                             duration: layer.spin.duration, repeatForever: true)
+            a.additive = true
+            anims.append(a)
         }
-        let applyReveal = reveal.anim != .none && (reveal.target == .all || view == "Floating")
-        if applyReveal, let r = revealAnim(reveal, centerY: lockY) { anims.append(r) }
+        if reveal.anim != .none && (reveal.target == .all || floating), let r = revealAnim(reveal, centerY: lockY) {
+            anims.append(r)
+        }
+        anims += motionAnims(layer.motion, opacity: layer.opacity)
 
         for ca in layer.animations where ca.keyframes.count >= 2 {
             let sorted = ca.keyframes.sorted { $0.time < $1.time }
@@ -215,33 +236,39 @@ enum TendiesExporter {
             ))
         }
 
-        properties.append(WallpaperProperty(keyPath: "position.x", layerName: name, view: view,
-            vLock: lockX, vHome: homeX, vSleep: lockX))
-        properties.append(WallpaperProperty(keyPath: "position.y", layerName: name, view: view,
-            vLock: lockY, vHome: homeY, vSleep: lockY))
-        if lockO != 1 || homeO != 1 {
-            properties.append(WallpaperProperty(keyPath: "opacity", layerName: name, view: view,
-                vLock: lockO, vHome: homeO, vSleep: lockO))
+        var item = CAMLItem(id: "layer\(index)", name: "\(layer.name) \(index)", assetFile: file,
+                            boundsW: w, boundsH: h, centerX: lockX, centerY: lockY,
+                            rotationZ: -layer.rotation, opacity: lockO, blend: layer.blend, anims: anims)
+        if !s.isDefault {
+            item.home = CAMLPose(x: homeX, y: homeY, w: w * s.homeScale, h: h * s.homeScale,
+                                 opacity: homeO, rot: -(layer.rotation + s.homeRot))
         }
-        if s.homeScale != 1 {
-            properties.append(WallpaperProperty(keyPath: "bounds.size.width", layerName: name, view: view,
-                vLock: w, vHome: w * s.homeScale, vSleep: w))
-            properties.append(WallpaperProperty(keyPath: "bounds.size.height", layerName: name, view: view,
-                vLock: h, vHome: h * s.homeScale, vSleep: h))
-        }
-
-        return CAMLItem(id: "l\(index)\(abs(layer.id.hashValue % 100000))",
-                        name: name, assetFile: file, boundsW: w, boundsH: h,
-                        centerX: lockX, centerY: lockY,
-                        rotationZ: -layer.rotation, opacity: lockO, blend: layer.blend, anims: anims)
+        return item
     }
 
-    static func camlValue(_ kp: AnimKeyPath, _ v: Double) -> Double {
-        switch kp {
-        case .positionY: return docH - v
-        case .rotationZ: return -v
-        default: return v
+    private static func motionAnims(_ m: Motion, opacity: Double) -> [CAMLAnim] {
+        guard m.isActive else { return [] }
+        let k = m.sorted
+        let times = k.map { $0.t }
+        func varies(_ f: (MotionKey) -> Double, _ rest: Double) -> Bool {
+            k.contains { abs(f($0) - rest) > 0.0001 }
         }
+        func make(_ path: String, _ values: [Double], additive: Bool) -> CAMLAnim {
+            var a = CAMLAnim(keyPath: path, values: values, keyTimes: times, duration: max(0.05, m.duration),
+                             autoreverses: m.loop == .bounce, repeatForever: m.loop != .once,
+                             timingFunction: m.easing.camlName)
+            a.additive = additive
+            return a
+        }
+        var out: [CAMLAnim] = []
+        if varies({ $0.dx }, 0) { out.append(make("position.x", k.map { $0.dx * docW }, additive: true)) }
+        if varies({ $0.dy }, 0) { out.append(make("position.y", k.map { -$0.dy * docH }, additive: true)) }
+        if varies({ $0.rot }, 0) { out.append(make("transform.rotation.z", k.map { -$0.rot }, additive: true)) }
+        if varies({ $0.scale }, 1) { out.append(make("transform.scale", k.map { $0.scale }, additive: false)) }
+        if varies({ $0.alpha }, 1) {
+            out.append(make("opacity", k.map { opacity * (min(max($0.alpha, 0), 1) - 1) }, additive: true))
+        }
+        return out
     }
 
     private static func revealAnim(_ r: RevealConfig, centerY: Double) -> CAMLAnim? {
@@ -316,10 +343,12 @@ enum TendiesExporter {
     }
 
     @MainActor
-    private static func renderBackground(_ project: WallpaperProject) -> UIImage {
+    private static func renderBackground(_ project: WallpaperProject, _ style: BackgroundStyle) -> UIImage {
         var bgOnly = project
         bgOnly.layers = []
         bgOnly.particles = ParticleEffect()
+        bgOnly.background = style
+        bgOnly.homeBackground = nil
         let view = WallpaperCanvas(project: bgOnly, size: CGSize(width: docW, height: docH), animated: false)
         let renderer = ImageRenderer(content: view)
         renderer.scale = assetScale
